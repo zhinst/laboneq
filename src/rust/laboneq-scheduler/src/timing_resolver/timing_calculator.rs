@@ -13,15 +13,17 @@ use std::collections::HashMap;
 use super::{FeedbackCalculator, TimingResult};
 use crate::error::{Error, Result};
 use crate::schedule_info::{Access, CoprocessorValue};
+use crate::scheduled_node::Kind;
 use crate::scheduled_node::NodeChild;
+use crate::signal_grids::SignalGrids;
 use crate::timing_resolver::timing_result::TimingWarning;
 use crate::utils::{ceil_to_grid, checked_ceil_to_grid, checked_floor_to_grid};
 use crate::{RepetitionMode, ScheduledNode};
-use laboneq_ir::{IrKind, MatchTarget};
+use laboneq_ir::MatchTarget;
 
-fn section_name(kind: &IrKind) -> String {
-    kind.section_info()
-        .map_or("unknown".to_string(), |s| s.uid.0.to_string())
+fn section_name(kind: &Kind) -> String {
+    kind.section_uid()
+        .map_or("unknown".to_string(), |uid| uid.0.to_string())
 }
 
 /// Calculate the timing for the given node.
@@ -33,16 +35,20 @@ fn section_name(kind: &IrKind) -> String {
 /// it only updates timing information and node order where applicable.
 ///
 /// If feedback is used in the experiment, a feedback calculator must be provided to compute
-/// latencies for match sections that depend on acquisition results.
+/// latencies for match sections that depend on acquisition results. Absolute start times
+/// only serve these latencies, so they are kept up to date only if `has_feedback_match`.
 ///
 /// Returns a `TimingResult` containing any timing warnings (e.g., sections delayed due to
 /// feedback latency constraints) that were encountered during scheduling.
 pub(crate) fn calculate_timing(
     node: &mut ScheduledNode,
+    grids: &SignalGrids,
     feedback_calculator: Option<&impl FeedbackCalculator>,
 ) -> Result<TimingResult> {
     let mut result = TimingResult::new();
     let mut ctx = CalculatorContext {
+        grids,
+        has_feedback_match: has_feedback_match(node),
         acquires_by_handle: HashMap::new(),
         feedback_calculator,
         active_section_stack: Vec::new(),
@@ -60,6 +66,8 @@ struct FeedbackAcquisitionOperation {
 }
 
 struct CalculatorContext<'a, T: FeedbackCalculator> {
+    grids: &'a SignalGrids,
+    has_feedback_match: bool,
     acquires_by_handle: HashMap<HandleUid, FeedbackAcquisitionOperation>,
     feedback_calculator: Option<&'a T>,
     active_section_stack: Vec<SectionUid>,
@@ -112,57 +120,69 @@ struct AccessConstraints {
     accessed: HashMap<CoprocessorValue, TinySamples>,
 }
 
+/// Returns whether `node` or one of its descendants is a match on an acquisition handle.
+fn has_feedback_match(node: &ScheduledNode) -> bool {
+    matches!(&node.kind, Kind::Match{target, ..} if matches!(target, MatchTarget::Handle(_)))
+        || node
+            .children
+            .iter()
+            .any(|child| has_feedback_match(&child.node))
+}
+
 /// Calculate timing for a single node.
 fn calculate_node_timing(
     node: &mut ScheduledNode,
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    if let Some(s) = node.kind.section_info() {
-        ctx.enter_section(*s.uid)
+    if let Some(uid) = node.kind.section_uid() {
+        ctx.enter_section(uid)
     };
     let absolute_start = match &node.kind {
-        IrKind::Root => schedule_root(node, absolute_start, ctx),
-        IrKind::LoopIterationPreamble => {
-            schedule_loop_iteration_preamble(node)?;
+        Kind::Root => schedule_root(node, absolute_start, ctx),
+        Kind::Preamble => {
+            schedule_loop_iteration_preamble(node, ctx.grids)?;
             Ok(absolute_start)
         }
-        IrKind::Section(_) => {
+        Kind::Section { .. } => {
             schedule_section(node, absolute_start, ctx)?;
             Ok(absolute_start)
         }
-        IrKind::Case(_) => {
+        Kind::Case { .. } => {
             schedule_section(node, absolute_start, ctx)?;
             Ok(absolute_start)
         }
-        IrKind::Loop(obj) => schedule_loop(node, obj.compressed(), absolute_start, ctx),
-        IrKind::LoopIteration => {
+        Kind::Loop { compressed, .. } => schedule_loop(node, *compressed, absolute_start, ctx),
+        Kind::LoopIteration => {
             schedule_section(node, absolute_start, ctx)?;
             Ok(absolute_start)
         }
-        IrKind::Match(_) => schedule_match(node, absolute_start, ctx),
-        IrKind::Acquire(acquire) => {
+        Kind::Match { .. } => schedule_match(node, absolute_start, ctx),
+        Kind::Acquire { signal, handle } => {
             ctx.register_feedback_acquisition_event(
-                acquire.handle,
-                acquire.signal,
+                *handle,
+                *signal,
                 node.length(),
                 absolute_start,
             );
             Ok(absolute_start)
         }
-        IrKind::PlayPulse(_) => Ok(absolute_start),
-        IrKind::ChangeOscillatorPhase(_) => Ok(absolute_start),
-        IrKind::Delay { .. } => Ok(absolute_start),
-        IrKind::PpcStep(_) => Ok(absolute_start),
-        IrKind::SetOscillatorFrequency(_) => Ok(absolute_start),
-        IrKind::ResetOscillatorPhase { .. } => Ok(absolute_start),
-        IrKind::InitialOscillatorFrequency(_) => Ok(absolute_start),
-        IrKind::ClearPrecompensation { .. } => Ok(absolute_start),
-        IrKind::MarkStale(_) => Ok(absolute_start),
-        IrKind::Expect(_) => Ok(absolute_start),
+
+        Kind::PlayPulse { .. }
+        | Kind::ChangeOscillatorPhase { .. }
+        | Kind::Delay { .. }
+        | Kind::PpcStep { .. }
+        | Kind::SetOscillatorFrequency { .. }
+        | Kind::ResetOscillatorPhase { .. }
+        | Kind::InitialOscillatorFrequency { .. }
+        | Kind::ClearPrecompensation { .. }
+        | Kind::MarkStale { .. }
+        | Kind::Expect { .. } => Ok(absolute_start),
     }?;
-    node.schedule.absolute_start = absolute_start;
-    if node.kind.section_info().is_some() {
+    if let Some(schedule) = &mut node.schedule {
+        schedule.absolute_start = absolute_start;
+    }
+    if node.kind.section_uid().is_some() {
         ctx.exit_section();
     }
     Ok(absolute_start)
@@ -174,21 +194,22 @@ fn update_absolute_start(
     parent_absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) {
-    let absolute_start = parent_absolute_start + child.offset;
-    if absolute_start == child.node.schedule.absolute_start {
+    if !ctx.has_feedback_match {
         return;
     }
-    if let IrKind::Acquire(obj) = &child.node.kind {
-        ctx.register_feedback_acquisition_event(
-            obj.handle,
-            obj.signal,
-            child.node.length(),
-            absolute_start,
-        );
+    let absolute_start = parent_absolute_start + child.offset;
+    let node = &mut child.node;
+    if let Kind::Acquire { signal, handle } = node.kind {
+        ctx.register_feedback_acquisition_event(handle, signal, node.length(), absolute_start);
     }
-    let child = &mut child.node;
-    child.schedule.absolute_start = absolute_start;
-    for child in child.children.iter_mut() {
+    let Some(schedule) = &mut node.schedule else {
+        return;
+    };
+    if absolute_start == schedule.absolute_start {
+        return;
+    }
+    schedule.absolute_start = absolute_start;
+    for child in node.children.iter_mut() {
         update_absolute_start(child, absolute_start, ctx);
     }
 }
@@ -201,12 +222,12 @@ fn schedule_root(
     let mut length = tiny_samples(0);
     for child in node.children.iter_mut() {
         calculate_node_timing(&mut child.node, absolute_start, ctx)?;
-        length = length.max(child.node.schedule.length());
+        length = length.max(child.node.length());
     }
     length = checked_ceil_to_grid(
         length.value(),
-        node.schedule.grid.value(),
-        node.schedule.section_timing_mode,
+        node.schedule().grid.value(),
+        node.schedule().section_timing_mode,
     )
     .with_context(|| {
         format!(
@@ -215,7 +236,7 @@ fn schedule_root(
         )
     })?
     .into();
-    node.schedule.resolve_length(length);
+    node.resolve_length(length);
     Ok(absolute_start)
 }
 
@@ -236,31 +257,30 @@ fn schedule_root(
 ///
 /// For this reason, we place them on the right of the preamble, after all PPC and
 /// oscillator frequency steps.
-fn schedule_loop_iteration_preamble(node: &mut ScheduledNode) -> Result<()> {
+fn schedule_loop_iteration_preamble(node: &mut ScheduledNode, grids: &SignalGrids) -> Result<()> {
     let mut length = tiny_samples(0);
 
     // Schedule all PPC and oscillator frequency steps at time 0
     for child in node.children.iter_mut() {
         if matches!(
             &child.node.kind,
-            IrKind::PpcStep(_) | IrKind::SetOscillatorFrequency(_)
+            Kind::PpcStep { .. } | Kind::SetOscillatorFrequency { .. }
         ) {
             child.offset = tiny_samples(0);
-            length = length.max(child.node.schedule.length());
+            length = length.max(child.node.length());
         }
     }
-    let previous_steps_end = ceil_to_grid(length.value(), node.schedule.grid.value());
+    let previous_steps_end = ceil_to_grid(length.value(), node.schedule().grid.value());
 
     // Schedule all phase resets at the end of the previous steps
     for child in node.children.iter_mut() {
-        if matches!(&child.node.kind, IrKind::ResetOscillatorPhase { .. }) {
-            child.offset =
-                ceil_to_grid(previous_steps_end, child.node.schedule.grid.value()).into();
+        if matches!(&child.node.kind, Kind::ResetOscillatorPhase { .. }) {
+            child.offset = ceil_to_grid(previous_steps_end, child.node.grid(grids).value()).into();
         }
-        length = length.max(child.offset + child.node.schedule.length());
+        length = length.max(child.offset + child.node.length());
     }
 
-    node.schedule.resolve_length(length);
+    node.resolve_length(length);
     Ok(())
 }
 
@@ -269,7 +289,7 @@ fn schedule_section(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<()> {
-    match node.schedule.alignment_mode {
+    match node.schedule().alignment_mode {
         SectionAlignment::Left => {
             arrange_left_aligned(node, absolute_start, ctx)?;
         }
@@ -290,29 +310,29 @@ fn arrange_left_aligned(
     let mut signal_start_constraints = HashMap::new();
     let mut play_after_constraints = HashMap::new();
     let mut access_constraints = AccessConstraints::default();
+    let timing_mode = node.schedule().section_timing_mode;
 
     for child in node.children.iter_mut() {
         // Determine earliest possible start based on signals
         let mut start = tiny_samples(0);
-        for signal in child.node.schedule.signals.iter() {
+        for signal in child.node.signals() {
             let signal_start = signal_start_constraints
-                .entry(*signal)
+                .entry(signal)
                 .or_insert(tiny_samples(0));
             start = start.max(*signal_start);
         }
         // Determine earliest possible start time based on variable access
-        let child_accesses = &child.node.schedule.accesses;
-        for (value, child_access) in child_accesses.iter() {
+        for (value, child_access) in child.node.accesses() {
             if let Some(access_start) = match child_access {
-                Access::Read => access_constraints.written.get(value).copied(),
-                Access::Write => access_constraints.accessed.get(value).copied(),
+                Access::Read => access_constraints.written.get(&value).copied(),
+                Access::Write => access_constraints.accessed.get(&value).copied(),
             } {
                 start = start.max(access_start);
             }
         }
 
         // Handle play after constraints
-        for play_after in child.node.schedule.play_after.iter() {
+        for play_after in child.node.play_after().iter() {
             let pa_start = play_after_constraints
                 .get(play_after)
                 .expect("Expected play after constraint");
@@ -322,8 +342,8 @@ fn arrange_left_aligned(
         // Align to grid
         start = checked_ceil_to_grid(
             start.value(),
-            child.node.schedule.grid.value(),
-            node.schedule.section_timing_mode,
+            child.node.grid(ctx.grids).value(),
+            timing_mode,
         )
         .with_context(|| {
             format!(
@@ -341,28 +361,25 @@ fn arrange_left_aligned(
         child.offset = start - absolute_start;
 
         // Update play after constraints
-        if let Some(section_info) = &child.node.kind.section_info() {
-            play_after_constraints.insert(
-                section_info.uid,
-                child.offset + child.node.schedule.length(),
-            );
+        if let Some(uid) = child.node.kind.section_uid() {
+            play_after_constraints.insert(uid, child.offset + child.node.length());
         }
 
         // Update signal constraints and variable access constraints
-        let child_end = child.offset + child.node.schedule.length();
-        for signal in child.node.schedule.signals.iter() {
-            if let Some(signal_offset) = signal_start_constraints.get_mut(signal) {
+        let child_end = child.offset + child.node.length();
+        for signal in child.node.signals() {
+            if let Some(signal_offset) = signal_start_constraints.get_mut(&signal) {
                 *signal_offset = child_end;
             }
         }
-        for (value, &access) in &child.node.schedule.accesses {
+        for (value, access) in child.node.accesses() {
             let latest_end = access_constraints
                 .accessed
-                .entry(*value)
+                .entry(value)
                 .or_insert(child_end);
             *latest_end = (*latest_end).max(child_end);
             if access == Access::Write {
-                access_constraints.written.insert(*value, child_end);
+                access_constraints.written.insert(value, child_end);
             }
         }
     }
@@ -379,6 +396,7 @@ fn arrange_right_aligned(
     let mut play_after_constraints: HashMap<&SectionUid, TinySamples> = HashMap::new();
     let mut access_constraints = AccessConstraints::default();
     let mut relative_offset = tiny_samples(0);
+    let timing_mode = node.schedule().section_timing_mode;
 
     for child in node.children.iter_mut().rev() {
         let c_offset = calculate_node_timing(&mut child.node, absolute_start, ctx)?;
@@ -390,40 +408,39 @@ fn arrange_right_aligned(
 
         // Determine earliest possible start based on signals
         let mut child_offset = tiny_samples(0);
-        for signal in child.node.schedule.signals.iter() {
+        for signal in child.node.signals() {
             let signal_start = signal_end_constraints
-                .entry(*signal)
+                .entry(signal)
                 .or_insert(tiny_samples(0));
             child_offset = child_offset.min(*signal_start);
         }
 
         // Determine latest possible end time based on variable access
-        let child_accesses = &child.node.schedule.accesses;
-        for (value, child_access) in child_accesses.iter() {
+        for (value, child_access) in child.node.accesses() {
             let Some(access_start) = (match child_access {
-                Access::Read => access_constraints.written.get(value).copied(),
-                Access::Write => access_constraints.accessed.get(value).copied(),
+                Access::Read => access_constraints.written.get(&value).copied(),
+                Access::Write => access_constraints.accessed.get(&value).copied(),
             }) else {
                 continue;
             };
             child_offset = child_offset.min(access_start);
         }
 
-        child_offset = child_offset - child.node.schedule.length();
+        child_offset = child_offset - child.node.length();
 
         // Handle play after constraints
-        if let Some(section_info) = &child.node.kind.section_info()
-            && let Some(play_before) = play_after_constraints.get(section_info.uid)
+        if let Some(uid) = child.node.kind.section_uid()
+            && let Some(play_before) = play_after_constraints.get(&uid)
         {
-            let pb_start = play_before.value() - child.node.schedule.length().value();
+            let pb_start = play_before.value() - child.node.length().value();
             child_offset = child_offset.value().min(pb_start).into();
         }
 
         // Align to grid
         child_offset = checked_floor_to_grid(
             child_offset.value(),
-            child.node.schedule.grid.value(),
-            node.schedule.section_timing_mode,
+            child.node.grid(ctx.grids).value(),
+            timing_mode,
         )
         .with_context(|| {
             format!(
@@ -439,7 +456,7 @@ fn arrange_right_aligned(
         relative_offset = relative_offset.min(child_offset);
 
         // Update play after constraints
-        child.node.schedule.play_after.iter().for_each(|s| {
+        child.node.play_after().iter().for_each(|s| {
             play_after_constraints
                 .entry(s)
                 .and_modify(|e| {
@@ -451,19 +468,19 @@ fn arrange_right_aligned(
         });
 
         // Update signal constraints and variable access constraints
-        for signal in child.node.schedule.signals.iter() {
-            if let Some(end) = signal_end_constraints.get_mut(signal) {
+        for signal in child.node.signals() {
+            if let Some(end) = signal_end_constraints.get_mut(&signal) {
                 *end = child_offset;
             }
         }
-        for (value, &access) in &child.node.schedule.accesses {
+        for (value, access) in child.node.accesses() {
             let earliest_start = access_constraints
                 .accessed
-                .entry(*value)
+                .entry(value)
                 .or_insert(child_offset);
             *earliest_start = (*earliest_start).min(child_offset);
             if access == Access::Write {
-                access_constraints.written.insert(*value, child_offset);
+                access_constraints.written.insert(value, child_offset);
             }
         }
     }
@@ -471,8 +488,8 @@ fn arrange_right_aligned(
     // Align section start to grid
     let relative_offset: TinySamples = checked_floor_to_grid(
         relative_offset.value(),
-        node.schedule.grid.value(),
-        node.schedule.section_timing_mode,
+        node.schedule().grid.value(),
+        node.schedule().section_timing_mode,
     )
     .with_context(|| {
         format!(
@@ -502,12 +519,12 @@ fn calculate_section_length(
 ) -> Result<()> {
     let mut children_length = tiny_samples(0);
     for child in node.children.iter_mut() {
-        children_length = children_length.max(child.offset + child.node.schedule.length());
+        children_length = children_length.max(child.offset + child.node.length());
     }
     children_length = checked_ceil_to_grid(
         children_length.value(),
-        node.schedule.grid.value(),
-        node.schedule.section_timing_mode,
+        node.schedule().grid.value(),
+        node.schedule().section_timing_mode,
     )
     .with_context(|| {
         format!(
@@ -519,17 +536,17 @@ fn calculate_section_length(
     .into();
 
     // Handle forced section length
-    if let Some(max_length) = node.schedule.try_length() {
+    if let Some(max_length) = node.try_length() {
         let force_length: i64 = checked_ceil_to_grid(
             max_length.value(),
-            node.schedule.grid.value(),
-            node.schedule.section_timing_mode,
+            node.schedule().grid.value(),
+            node.schedule().section_timing_mode,
         )
         .with_context(|| {
             format!(
                 "While enforcing section length {} for section '{}'",
                 tinysamples_to_seconds(max_length),
-                node.kind.section_info().unwrap().uid.0
+                node.kind.section_uid().unwrap().0
             )
         })?;
         check_for_exceeded_section_length(
@@ -537,12 +554,12 @@ fn calculate_section_length(
             children_length,
             ctx.expect_section(),
         )?;
-        node.schedule.resolve_length(children_length);
+        node.resolve_length(children_length);
         adjust_section_length(node, force_length.into(), absolute_start, ctx)?;
         return Ok(());
     }
 
-    node.schedule.resolve_length(children_length);
+    node.resolve_length(children_length);
     Ok(())
 }
 
@@ -573,14 +590,14 @@ fn adjust_section_length(
     // strict mode invariant here as well to guard against future callers.
     let new_length: TinySamples = checked_ceil_to_grid(
         new_length.value(),
-        node.schedule.grid.value(),
-        node.schedule.section_timing_mode,
+        node.schedule().grid.value(),
+        node.schedule().section_timing_mode,
     )
     .with_context(|| {
         let name = node
             .kind
-            .section_info()
-            .map_or("loop iteration".to_string(), |s| format!("'{}'", s.uid.0));
+            .section_uid()
+            .map_or("loop iteration".to_string(), |uid| format!("'{}'", uid.0));
         format!(
             "While adjusting length of section {} to {}",
             name,
@@ -589,21 +606,21 @@ fn adjust_section_length(
     })?
     .into();
 
-    if let Some(current_length) = node.schedule.try_length()
+    if let Some(current_length) = node.try_length()
         && new_length == current_length
     {
         return Ok(());
     }
 
     // Shift children if right-aligned
-    if node.schedule.alignment_mode == SectionAlignment::Right {
-        let delta = new_length - node.schedule.length();
+    if node.schedule().alignment_mode == SectionAlignment::Right {
+        let delta = new_length - node.length();
         for child in node.children.iter_mut() {
             child.offset = child.offset + delta;
             update_absolute_start(child, absolute_start, ctx);
         }
     }
-    node.schedule.resolve_length(new_length);
+    node.resolve_length(new_length);
     Ok(())
 }
 
@@ -627,10 +644,21 @@ fn schedule_compressed_loop(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let IrKind::Loop(loop_obj) = &node.kind else {
+    let Kind::Loop {
+        uid: loop_uid,
+        iterations,
+        repetition_mode,
+        ..
+    } = node.kind
+    else {
         unreachable!()
     };
-    let loop_uid = loop_obj.uid;
+    let schedule = node.schedule();
+    let (grid, compressed_loop_grid, timing_mode) = (
+        schedule.grid,
+        schedule.compressed_loop_grid,
+        schedule.section_timing_mode,
+    );
     let iteration = node
         .children
         .iter_mut()
@@ -638,31 +666,24 @@ fn schedule_compressed_loop(
         .expect("Expected exactly one iteration in compressed loop.");
     calculate_node_timing(&mut iteration.node, absolute_start, ctx)?;
     let mut length = iteration.node.length();
-    if let Some(RepetitionMode::Constant { time }) = &node.schedule.repetition_mode {
-        let adjusted_time = checked_ceil_to_grid(
-            time.value(),
-            node.schedule.grid.value(),
-            node.schedule.section_timing_mode,
-        )
-        .with_context(|| {
-            format!(
-                "While enforcing repetition time {} for loop '{}'",
-                tinysamples_to_seconds(*time),
-                loop_uid.0
-            )
-        })?;
+    if let Some(RepetitionMode::Constant { time }) = repetition_mode {
+        let adjusted_time = checked_ceil_to_grid(time.value(), grid.value(), timing_mode)
+            .with_context(|| {
+                format!(
+                    "While enforcing repetition time {} for loop '{}'",
+                    tinysamples_to_seconds(time),
+                    loop_uid.0
+                )
+            })?;
         if adjusted_time < length.value() {
             return Err(Error::new(
-                create_insufficient_repetition_time_error_message(*time, length, loop_obj.uid, 0),
+                create_insufficient_repetition_time_error_message(time, length, loop_uid, 0),
             ));
         }
-        length = *time;
+        length = time;
     }
-    let grid = lcm(
-        node.schedule.grid.value(),
-        node.schedule.compressed_loop_grid.value(),
-    );
-    length = checked_ceil_to_grid(length.value(), grid, node.schedule.section_timing_mode)
+    let grid = lcm(grid.value(), compressed_loop_grid.value());
+    length = checked_ceil_to_grid(length.value(), grid, timing_mode)
         .with_context(|| {
             format!(
                 "While scheduling iteration length {} for loop '{}'",
@@ -673,8 +694,7 @@ fn schedule_compressed_loop(
         .into();
     adjust_section_length(&mut iteration.node, length, absolute_start, ctx)?;
     iteration.offset = tiny_samples(0);
-    node.schedule
-        .resolve_length(length * loop_obj.iterations.get().into());
+    node.resolve_length(length * iterations.get().into());
     Ok(absolute_start)
 }
 
@@ -683,26 +703,23 @@ fn schedule_generic_loop(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let loop_uid = match &node.kind {
-        IrKind::Loop(loop_obj) => loop_obj.uid,
-        _ => unreachable!(),
+    let Kind::Loop { uid: loop_uid, .. } = node.kind else {
+        unreachable!()
     };
+    let (grid, timing_mode) = (node.schedule().grid, node.schedule().section_timing_mode);
     let mut child_offset = 0;
     for child in node.children.iter_mut() {
         child.offset = child_offset.into();
         calculate_node_timing(&mut child.node, absolute_start + child_offset.into(), ctx)?;
-        let child_length = checked_ceil_to_grid(
-            child.node.schedule.length().value(),
-            node.schedule.grid.value(),
-            node.schedule.section_timing_mode,
-        )
-        .with_context(|| {
-            format!(
-                "While scheduling iteration length {} for loop '{}'",
-                tinysamples_to_seconds(child.node.schedule.length()),
-                loop_uid.0
-            )
-        })?;
+        let child_length =
+            checked_ceil_to_grid(child.node.length().value(), grid.value(), timing_mode)
+                .with_context(|| {
+                    format!(
+                        "While scheduling iteration length {} for loop '{}'",
+                        tinysamples_to_seconds(child.node.length()),
+                        loop_uid.0
+                    )
+                })?;
         adjust_section_length(&mut child.node, child_length.into(), absolute_start, ctx)?;
         child_offset += child_length;
     }
@@ -717,18 +734,16 @@ fn schedule_auto_repetition_mode_loop(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let IrKind::Loop(loop_obj) = &node.kind else {
+    let Kind::Loop { iterations, .. } = node.kind else {
         unreachable!()
     };
+    let grid = node.schedule().grid;
     let mut longest_iteration = 0;
     let mut child_offset = 0;
     for child in node.children.iter_mut() {
         child.offset = child_offset.into();
         calculate_node_timing(&mut child.node, absolute_start + child_offset.into(), ctx)?;
-        let length = ceil_to_grid(
-            child.node.schedule.length().value(),
-            node.schedule.grid.value(),
-        );
+        let length = ceil_to_grid(child.node.length().value(), grid.value());
         child_offset += length;
         longest_iteration = longest_iteration.max(length);
     }
@@ -746,8 +761,8 @@ fn schedule_auto_repetition_mode_loop(
     }
 
     // Set loop length
-    let loop_length = longest_iteration * loop_obj.iterations.get() as i64;
-    node.schedule.resolve_length(loop_length.into());
+    let loop_length = longest_iteration * iterations.get() as i64;
+    node.resolve_length(loop_length.into());
     Ok(absolute_start)
 }
 
@@ -756,18 +771,21 @@ fn schedule_constant_repetition_mode_loop(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let IrKind::Loop(loop_obj) = &node.kind else {
+    let Kind::Loop {
+        uid: loop_uid,
+        repetition_mode:
+            Some(RepetitionMode::Constant {
+                time: repetition_time,
+            }),
+        ..
+    } = node.kind
+    else {
         unreachable!()
-    };
-    let loop_uid = loop_obj.uid;
-    let repetition_time = match &node.schedule.repetition_mode {
-        Some(RepetitionMode::Constant { time }) => *time,
-        _ => unreachable!(),
     };
     let adjusted_time = checked_ceil_to_grid(
         repetition_time.value(),
-        node.schedule.grid.value(),
-        node.schedule.section_timing_mode,
+        node.schedule().grid.value(),
+        node.schedule().section_timing_mode,
     )
     .with_context(|| {
         format!(
@@ -785,7 +803,7 @@ fn schedule_constant_repetition_mode_loop(
                 create_insufficient_repetition_time_error_message(
                     repetition_time,
                     child.node.length(),
-                    loop_obj.uid,
+                    loop_uid,
                     iteration,
                 ),
             ));
@@ -802,8 +820,14 @@ fn schedule_loop(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    if node.schedule.repetition_mode == Some(RepetitionMode::Auto)
-        && node.schedule.section_timing_mode == SectionTimingMode::Strict
+    let Kind::Loop {
+        repetition_mode, ..
+    } = node.kind
+    else {
+        unreachable!()
+    };
+    if repetition_mode == Some(RepetitionMode::Auto)
+        && node.schedule().section_timing_mode == SectionTimingMode::Strict
     {
         return Err(Error::new(
             "RepetitionMode.AUTO is not allowed with SectionTimingMode.STRICT",
@@ -812,7 +836,7 @@ fn schedule_loop(
     if is_compressed {
         schedule_compressed_loop(node, absolute_start, ctx)?;
     } else {
-        match &node.schedule.repetition_mode {
+        match repetition_mode {
             Some(RepetitionMode::Constant { .. }) => {
                 schedule_constant_repetition_mode_loop(node, absolute_start, ctx)?;
             }
@@ -833,10 +857,10 @@ fn schedule_match(
     absolute_start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let IrKind::Match(match_info) = &node.kind else {
+    let Kind::Match { target, .. } = &node.kind else {
         unreachable!()
     };
-    let absolute_start = if let MatchTarget::Handle(_) = &match_info.target {
+    let absolute_start = if let MatchTarget::Handle(_) = target {
         schedule_feedback_match(node, absolute_start, ctx)?
     } else {
         absolute_start
@@ -853,10 +877,12 @@ fn schedule_feedback_match(
     start: TinySamples,
     ctx: &mut CalculatorContext<impl FeedbackCalculator>,
 ) -> Result<TinySamples> {
-    let IrKind::Match(match_info) = &node.kind else {
-        unreachable!()
-    };
-    let MatchTarget::Handle(handle) = &match_info.target else {
+    let Kind::Match {
+        uid,
+        target: MatchTarget::Handle(handle),
+        local,
+    } = &node.kind
+    else {
         unreachable!()
     };
     // Get the latest acquire for the handle
@@ -874,31 +900,31 @@ fn schedule_feedback_match(
         .compute_feedback_latency(
             tinysamples_to_seconds(latest_acquire.absolute_start),
             tinysamples_to_seconds(latest_acquire.length),
-            match_info.local,
+            *local,
             latest_acquire.signal,
-            &node.schedule.signals.iter().cloned().collect::<Vec<_>>(),
+            &node.schedule().signals.iter().cloned().collect::<Vec<_>>(),
         )
         .map_err(Error::new)?;
     let earliest_execute_table_entry = seconds_to_tinysamples(earliest_execute_table_entry);
     let earliest_execute_table_entry_ts = ceil_to_grid(
         earliest_execute_table_entry.value(),
-        node.schedule.grid.value(),
+        node.schedule().grid.value(),
     );
 
     // Warn (or reject in strict mode) if start time is shifted
     if earliest_execute_table_entry_ts > start.value() {
         let delay =
             tinysamples_to_seconds((earliest_execute_table_entry_ts - start.value()).into());
-        if node.schedule.section_timing_mode == SectionTimingMode::Strict {
+        if node.schedule().section_timing_mode == SectionTimingMode::Strict {
             return Err(Error::new(format!(
                 "Match section '{}' start time is shifted by {} due to feedback \
                  latency constraints. This is not allowed in strict timing mode.",
-                match_info.uid.0, delay
+                uid.0, delay
             )));
         }
         ctx.timing_result
             .add_warning(TimingWarning::MatchStartShifted {
-                section_uid: match_info.uid,
+                section_uid: *uid,
                 delay,
             });
     }

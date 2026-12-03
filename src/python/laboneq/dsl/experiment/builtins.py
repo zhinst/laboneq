@@ -577,7 +577,7 @@ def acquire(
             Defaults to the type set in the enclosing real-time loop.
             Supported only on ZQCS.
 
-    !!! version-changed "Changed in version 27.1.0"
+    !!! version-added "Added in version 27.1.0"
         Added `acquisition_type` parameter that overrides the acquisition type
         set in the real-time loop.
 
@@ -611,6 +611,7 @@ def measure(
     measure_pulse_amplitude: float | None = None,
     acquire_delay: float | None = None,
     reset_delay: float | None = None,
+    acquisition_type: AcquisitionType | None = None,
 ):
     """Add a measurement to the active section.
 
@@ -655,6 +656,14 @@ def measure(
         reset_delay:
             An optional float that specifies the delay after the acquisition to allow for state
             relaxation or signal processing.
+        acquisition_type:
+            Acquisition type for this measurement.
+            Defaults to the type set in the enclosing real-time loop.
+            Supported only on ZQCS.
+
+    !!! version-added "Added in version 27.1.0"
+        Added `acquisition_type` parameter that overrides the acquisition type
+        set in the real-time loop.
 
     Raises:
         LabOneQException:
@@ -673,6 +682,7 @@ def measure(
         measure_pulse_amplitude=measure_pulse_amplitude,
         acquire_delay=acquire_delay,
         reset_delay=reset_delay,
+        acquisition_type=acquisition_type,
     )
 
 

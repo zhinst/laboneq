@@ -285,16 +285,6 @@ def plot_result_3d(results, handle):
         plt.figure()  # Create new dummy figure to ensure no side effects of the current 3D figure
 
 
-def plot2d_abs(results, handle):
-    with zi_mpl_theme():
-        data = results.get_data(handle)
-        axis = results.get_axis(handle)[0]
-        xlabel = results.get_axis_name(handle)[0]
-        plt.plot(axis, np.abs(data))
-        plt.xlabel(xlabel)
-        plt.ylabel("level")
-
-
 def get_color(*, series_index: int, number_of_series: int, color_cycle_length: int):
     cmap_i = matplotlib.colormaps["hsv"]
     cmap_q = matplotlib.colormaps["plasma"]

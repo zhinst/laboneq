@@ -37,7 +37,6 @@ def generate_device_setup(
     server_host: str = "localhost",
     server_port: str = "8004",
     setup_name: str = "my_QCCS",
-    query_zsync: bool = False,
     query_options: bool = False,
     debug: bool = False,
 ) -> DeviceSetup:
@@ -81,9 +80,6 @@ def generate_device_setup(
             Defaults to the LabOne default setting "8004".
         setup_name: The name of your setup.
             Defaults to "my_QCCS"
-        query_zsync: Deprecated - Whether to query the PQSC or QHUB for the zsync ports of all connected instruments.
-            No longer functional since version 2.53, since ZSync information is queried from the instruments by default.
-            Defaults to False.
         query_options: Whether to query all connected instruments for their options.
             Defaults to False.
         debug: Whether to print optional debug information to console.
@@ -157,14 +153,7 @@ def generate_device_setup(
             "Device Setup generation failed: Setups can only contain either a single PQSC or a single QHUB, not both."
         )
 
-    if query_zsync:
-        warnings.warn(
-            "Deprecated option `query_zsync` provided, which is no longer functional - ZSync information is queried from instruments by default.",
-            FutureWarning,
-            stacklevel=2,
-        )
-
-    # query instruments for options / zsync connections
+    # query instruments for options
     # TODO: what about UHFQA?
     if query_options:
         all_instruments = [hdawg, shfsg, shfqa, shfqc]
@@ -596,7 +585,6 @@ def generate_device_setup_qubits(
     setup_name: str = "my_QCCS",
     include_qubits: bool = True,
     calibrate_setup: bool = True,
-    query_zsync: bool = False,
     query_options: bool = False,
     debug: bool = False,
 ):
@@ -644,9 +632,6 @@ def generate_device_setup_qubits(
             Defaults to True.
         calibrate_setup: Whether to use the qubit properties to calibrate the device setup.
             Defaults to True.
-        query_zsync: Deprecated - Whether to query the PQSC or QHUB for the zsync ports of all connected instruments.
-            No longer functional since version 2.53, since ZSync information is queried from the instruments by default.
-            Defaults to False.
         query_options: Whether to query all connected instruments for their options.
             Defaults to False.
         debug: Whether to print optional debug information to console.
@@ -673,7 +658,6 @@ def generate_device_setup_qubits(
         server_host=server_host,
         server_port=server_port,
         setup_name=setup_name,
-        query_zsync=query_zsync,
         query_options=query_options,
         debug=debug,
     )

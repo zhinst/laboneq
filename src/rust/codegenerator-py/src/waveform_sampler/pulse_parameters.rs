@@ -6,8 +6,8 @@ use std::sync::Arc;
 use codegenerator::ir::experiment::PulseParametersId;
 use codegenerator_utils::pulse_parameters::PulseParameters;
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_dsl::types::ExternalParameterUid;
-use laboneq_py_utils::{py_export::pulse_parameters_to_py_dict, py_object_store::PyObjectStore};
+use laboneq_py_utils::opaque_value_cache::OpaqueValueCache;
+use laboneq_py_utils::py_export::pulse_parameters_to_py_dict;
 use pyo3::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -49,29 +49,18 @@ pub(crate) fn pulse_parameters_to_py(
     py: Python,
     parameters: &PulseParameters,
     id_store: &NamedIdStore,
-    external_parameters: &PyObjectStore<ExternalParameterUid>,
-) -> PulseParametersPy {
-    let pulse_parameters = pulse_parameters_to_py_dict(
-        py,
-        &parameters.pulse_parameters,
-        id_store,
-        external_parameters,
-    )
-    .unwrap();
-    let play_parameters = pulse_parameters_to_py_dict(
-        py,
-        &parameters.play_parameters,
-        id_store,
-        external_parameters,
-    )
-    .unwrap();
+    opaque_values: &mut OpaqueValueCache,
+) -> PyResult<PulseParametersPy> {
+    let pulse_parameters =
+        pulse_parameters_to_py_dict(py, &parameters.pulse_parameters, id_store, opaque_values)?;
+    let play_parameters =
+        pulse_parameters_to_py_dict(py, &parameters.play_parameters, id_store, opaque_values)?;
     let all_parameters =
-        pulse_parameters_to_py_dict(py, &parameters.parameters, id_store, external_parameters)
-            .unwrap();
-    PulseParametersPy {
+        pulse_parameters_to_py_dict(py, &parameters.parameters, id_store, opaque_values)?;
+    Ok(PulseParametersPy {
         id: PulseParametersId(parameters.id),
         pulse_parameters: Arc::new(pulse_parameters.into()),
         play_parameters: Arc::new(play_parameters.into()),
         parameters: Arc::new(all_parameters.into()),
-    }
+    })
 }

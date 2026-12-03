@@ -1,12 +1,12 @@
 // Copyright 2025 Zurich Instruments AG
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Result};
 use crate::signal_info::SignalInfo;
 use laboneq_common::named_id::{NamedId, NamedIdStore};
-use laboneq_dsl::types::{ParameterUid, SignalUid, SweepParameter};
+use laboneq_dsl::types::{ParameterUid, PulseUid, SignalUid, SweepParameter};
 
 /// Experiment context.
 ///
@@ -16,6 +16,9 @@ pub struct ExperimentContext<'a, T: SignalInfo> {
     pub id_store: &'a NamedIdStore,
     pub parameters: HashMap<ParameterUid, SweepParameter>,
     pub signals: &'a HashMap<SignalUid, T>,
+    /// Pulses targeted by `mark_stale` anywhere in the real-time program, as
+    /// [`collect_updated_pulses`](crate::collect_updated_pulses) finds them.
+    pub updated_pulses: &'a HashSet<PulseUid>,
 }
 
 impl<T: SignalInfo> ExperimentContext<'_, T> {

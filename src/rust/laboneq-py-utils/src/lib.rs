@@ -6,8 +6,8 @@
 pub mod constant_serializer;
 pub mod device_setup_fingerprint;
 pub mod logging;
+pub mod opaque_value_cache;
 pub mod paused_gc;
 pub mod pulse_library;
 pub mod py_constant;
 pub mod py_export;
-pub mod py_object_store;

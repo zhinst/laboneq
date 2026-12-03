@@ -5,14 +5,15 @@
 
 Each backend plugin registers one `ControllerBackend` implementation under its
 backend name. The controller instantiates the one registered for the backend of
-its device setup.
+its device setup. All controllers for one device setup share the
+`SystemMonitor` that the registered class creates.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from laboneq._backend_plugin import resolve_backend
 from laboneq.controller.utilities.exception import LabOneQControllerException
@@ -61,8 +62,89 @@ class StepSubmission:
         return cls(nt_step, [ChunkSubmission(None, error=error)])
 
 
+class SystemMonitor(ABC):
+    """Follows the state of the instruments of one device setup.
+
+    Every controller of the device setup shares one monitor, so that the
+    instruments are watched once however many controllers drive them.
+    """
+
+    @property
+    @abstractmethod
+    def not_ready_reason(self) -> str | None:
+        """Why the instruments cannot run experiments now, or None if they can.
+
+        Valid once `connect` returns. If `connect` raised, gives its error.
+        """
+
+    @property
+    @abstractmethod
+    def setup_description(self) -> SetupDescription | None:
+        """Setup description fetched from the instruments, if any."""
+
+    @property
+    @abstractmethod
+    def setup_description_generation(self) -> int:
+        """Changes whenever a fetched setup description differs from the one before.
+
+        An experiment compiled before a change may not match the instruments.
+        """
+
+    @abstractmethod
+    async def connect(self, do_emulation: bool, timeout_s: float | None):
+        """Starts watching the instruments."""
+
+    @abstractmethod
+    async def disconnect(self):
+        """Stops watching the instruments."""
+
+    @abstractmethod
+    async def ensure_setup_description(self):
+        """Raises `HardwareNotReadyError` unless the instruments can run experiments.
+
+        Also raises if the monitor has no current setup description.
+        """
+
+
+class StatelessSystemMonitor(SystemMonitor):
+    """A monitor for instruments whose state only a backend instance follows.
+
+    Reports them as ready, without a setup description.
+    """
+
+    @property
+    def not_ready_reason(self) -> str | None:
+        return None
+
+    @property
+    def setup_description(self) -> SetupDescription | None:
+        return None
+
+    @property
+    def setup_description_generation(self) -> int:
+        return 0
+
+    async def connect(self, do_emulation: bool, timeout_s: float | None):
+        return
+
+    async def disconnect(self):
+        return
+
+    async def ensure_setup_description(self):
+        return
+
+
 class ControllerBackend(ABC):
     """Drives the instruments of one device setup."""
+
+    # Whether several instances can run experiments on the same instruments at
+    # the same time.
+    supports_concurrent_experiments: ClassVar[bool] = False
+
+    @staticmethod
+    def create_system_monitor(device_setup: DeviceSetup) -> SystemMonitor:
+        """Creates the monitor that the controllers for `device_setup` share."""
+        return StatelessSystemMonitor()
 
     @abstractmethod
     def __init__(
@@ -82,15 +164,11 @@ class ControllerBackend(ABC):
 
     @property
     @abstractmethod
-    def setup_description(self) -> SetupDescription | None:
-        """Setup description fetched from the instruments, if any."""
-
-    @property
-    @abstractmethod
     def not_ready_reason(self) -> str | None:
-        """Why the instruments cannot run experiments now, or None if they can.
+        """Why this instance cannot run experiments now, or None if it can.
 
-        Valid once `connect` returns.
+        Covers the connection of this instance. The `SystemMonitor` reports the
+        state of the instruments. Valid once `connect` returns.
         """
 
     @abstractmethod
@@ -106,13 +184,6 @@ class ControllerBackend(ABC):
     @abstractmethod
     async def disconnect(self):
         """Disconnects from the instruments."""
-
-    @abstractmethod
-    async def ensure_setup_description(self):
-        """Fetches the setup description unless the backend already has the current one.
-
-        Raises if the instruments cannot provide it.
-        """
 
     @abstractmethod
     async def disable_outputs(
@@ -210,12 +281,25 @@ def register_controller_backend(backend: str, cls: type[ControllerBackend]) -> N
     _registered_backends[backend] = cls
 
 
+def create_system_monitor(device_setup: DeviceSetup) -> SystemMonitor:
+    """Creates the system monitor of the controller backend for `device_setup`."""
+    return _registered_backend(device_setup).create_system_monitor(device_setup)
+
+
 def create_controller_backend(
     device_setup: DeviceSetup,
     setup_caps: SetupCaps,
     ignore_version_mismatch: bool,
 ) -> ControllerBackend:
     """Creates the controller backend registered for the backend of `device_setup`."""
+    return _registered_backend(device_setup)(
+        device_setup=device_setup,
+        setup_caps=setup_caps,
+        ignore_version_mismatch=ignore_version_mismatch,
+    )
+
+
+def _registered_backend(device_setup: DeviceSetup) -> type[ControllerBackend]:
     backend = resolve_backend(device_setup)
     cls = _registered_backends.get(backend)
     if cls is None:
@@ -224,8 +308,4 @@ def create_controller_backend(
             f"No controller backend registered for backend {backend!r}. "
             f"Registered: {registered}."
         )
-    return cls(
-        device_setup=device_setup,
-        setup_caps=setup_caps,
-        ignore_version_mismatch=ignore_version_mismatch,
-    )
+    return cls

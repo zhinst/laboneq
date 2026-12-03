@@ -68,6 +68,8 @@ from laboneq.controller.utilities.exception import (
     LabOneQControllerException,
     UnknownCallbackError,
 )
+from laboneq.core.compiler_output import deserialize as deserialize_compiler_output
+from laboneq.core.compiler_output import peek_backend_name
 from laboneq.data.result_selector import ResultSelector
 from laboneq.dsl.result.results import Results
 from laboneq.serializers import core as serializers
@@ -141,21 +143,39 @@ def _error_response(
 
 
 def _deserialize_submission(
-    body: dict[str, Any],
+    body: bytes, backend: str
 ) -> tuple[ScheduledExperiment, dict[str, bytes]]:
     """Read a submission body into the experiment and its payload overrides.
 
     Raises:
-        HTTPException: 400 if the body cannot be read.
+        ServiceError: 400 if the body or the compiler output in it cannot be
+            read, or if the compiler output was compiled for a backend other
+            than *backend*.
     """
     try:
-        return decode_submission(body)
+        compiler_output, overrides = decode_submission(body)
+        compiled_for = peek_backend_name(compiler_output)
     except Exception as exc:
         logger.exception("Failed to deserialize experiment submission")
         raise _error_response(
             ErrorCode.INVALID_EXPERIMENT_PAYLOAD,
             f"Invalid experiment submission: {exc}",
         ) from exc
+    if compiled_for != backend:
+        raise _error_response(
+            ErrorCode.INVALID_EXPERIMENT_PAYLOAD,
+            f"The experiment was compiled for backend {compiled_for!r}, but this"
+            f" service runs backend {backend!r}.",
+        )
+    try:
+        scheduled_experiment = deserialize_compiler_output(compiler_output)
+    except Exception as exc:
+        logger.exception("Failed to decode the compiler output of a submission")
+        raise _error_response(
+            ErrorCode.INVALID_EXPERIMENT_PAYLOAD,
+            f"Invalid experiment submission: {exc}",
+        ) from exc
+    return scheduled_experiment, overrides
 
 
 # ---------------------------------------------------------------------------
@@ -274,10 +294,11 @@ def _validate_client_version(
             f"Cannot parse client version: {client_version!r}",
         ) from exc
 
-    if client_parsed < MIN_CLIENT_VERSION:
-        min_str = f"{MIN_CLIENT_VERSION[0]}.{MIN_CLIENT_VERSION[1]}"
+    if not MIN_CLIENT_VERSION <= client_parsed <= server_version:
         message = (
-            f"Client version {client_version} is too old. Minimum required: {min_str}."
+            f"Client version {client_version} is not supported. This service"
+            f" accepts LabOne Q clients from {MIN_CLIENT_VERSION[0]}.{MIN_CLIENT_VERSION[1]}"
+            f" to {server_version[0]}.{server_version[1]}."
         )
         if ignore_mismatch:
             logger.warning(
@@ -285,13 +306,6 @@ def _validate_client_version(
             )
         else:
             raise _error_response(ErrorCode.VERSION_MISMATCH, message)
-
-    if client_parsed > server_version:
-        logger.warning(
-            "Client version %s is newer than server version %s.",
-            client_version,
-            __version__,
-        )
 
     return client_version
 
@@ -471,15 +485,10 @@ async def submit_experiment(
     # Keep handle_id conversion early to prevent invalid payload exceptions triggered before it.
     # TODO(2K): Fix UUID tests so they no longer trigger payload validation errors.
     handle_id = _get_handle_id(uuid)
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise _error_response(
-            ErrorCode.INVALID_EXPERIMENT_PAYLOAD,
-            f"Invalid JSON body: {exc}",
-        ) from exc
-
-    scheduled_experiment, coprocessor_payload_overrides = _deserialize_submission(body)
+    body = await request.body()
+    scheduled_experiment, coprocessor_payload_overrides = _deserialize_submission(
+        body, controller_container.backend
+    )
     client_callbacks = await controller_container.submit_experiment(
         experiment_id=handle_id,
         scheduled_experiment=scheduled_experiment,
@@ -623,8 +632,8 @@ async def get_experiment_status(
     )
 
 
-@router.delete(
-    "/experiments/{uuid}",
+@router.post(
+    "/experiments/{uuid}/cancel",
     tags=["experiments"],
     responses={
         400: {"model": ErrorResponse, "description": "Unknown UUID"},
@@ -635,11 +644,34 @@ async def cancel_experiment(
     uuid: str,
     controller_container: ControllerContainer = Depends(get_controller_container),
 ) -> dict[str, str]:
-    """Cancel or release an experiment.
+    """Cancel an experiment, and respond once it has ended.
 
-    Queued → dropped; running → waited for; complete → released.
+    Drop a queued experiment, and stop a running one. Either ends with an
+    execution error. Leave an experiment that has ended as it is. The
+    experiment and its results stay available.
     """
     await controller_container.cancel_experiment(_get_handle_id(uuid))
+    return {"status": "ok"}
+
+
+@router.delete(
+    "/experiments/{uuid}",
+    tags=["experiments"],
+    responses={
+        400: {"model": ErrorResponse, "description": "Unknown UUID"},
+    },
+)
+@map_service_errors
+async def close_experiment(
+    uuid: str,
+    controller_container: ControllerContainer = Depends(get_controller_container),
+) -> dict[str, str]:
+    """Cancel an experiment like `POST /experiments/{uuid}/cancel`, and release it at once.
+
+    A running experiment goes on stopping in the background. Later requests for
+    the experiment fail as for an unknown UUID.
+    """
+    await controller_container.close_experiment(_get_handle_id(uuid))
     return {"status": "ok"}
 
 

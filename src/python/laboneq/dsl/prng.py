@@ -6,7 +6,7 @@ import itertools
 import attrs
 import numpy as np
 
-from laboneq.core.utilities.prng import PRNG as prng_sim
+from laboneq._rust.qccs import Prng
 
 prng_sample_id = 0
 
@@ -27,7 +27,7 @@ class PRNG:
 
     def __iter__(self):
         """Construct an iterator that simulates the PRNG."""
-        return prng_sim(self.seed, upper=self.range - 1)
+        return Prng(self.seed, upper=self.range - 1)
 
 
 @attrs.define

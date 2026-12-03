@@ -49,4 +49,6 @@ pub struct SignalChannelProperties {
     pub channels: Vec<u8>,
     pub routed_output_channel_map: HashMap<PhysicalChannelUid, u8>,
     pub ppc_channel: Option<ChannelKey>,
+    /// Whether any operation of the experiment names the signal, in any near-time step.
+    pub has_operations: bool,
 }

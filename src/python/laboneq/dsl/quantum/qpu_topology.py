@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import networkx as nx
 
@@ -19,6 +19,23 @@ if TYPE_CHECKING:
     from matplotlib.axes._axes import Axes
 
     from laboneq.dsl.quantum import QuantumParameters
+
+
+class TopologyEdgeKey(NamedTuple):
+    """The key of an edge on the QPU topology graph.
+
+    Attributes:
+        tag: The edge tag.
+        source_node: The UID of the source quantum element.
+        target_node: The UID of the target quantum element.
+    """
+
+    tag: str
+    source_node: str
+    target_node: str
+
+    def __str__(self) -> str:
+        return "-".join(self)
 
 
 @classformatter
@@ -54,6 +71,11 @@ class TopologyEdge:
         self.target_node = target_node
         self.parameters = parameters
         self.quantum_element = quantum_element
+
+    @property
+    def key(self) -> TopologyEdgeKey:
+        """The key that identifies the edge on the QPU topology graph."""
+        return TopologyEdgeKey(self.tag, self.source_node.uid, self.target_node.uid)
 
     def __repr__(self) -> str:
         return (
@@ -291,13 +313,14 @@ class QPUTopology:
             self.get_edge(edge_type, q0, q1) for q0, q1, edge_type in self._graph.edges
         )
 
-    def edge_keys(self) -> Generator[tuple[str, str, str]]:
-        """An iterator over the keys (UIDs) of the edges of the topology graph.
+    def edge_keys(self) -> Generator[TopologyEdgeKey]:
+        """An iterator over the keys of the edges of the topology graph.
 
-        Each key is a tuple consisting of `(tag, source_node, target_node)`.
+        Each key is a [TopologyEdgeKey][laboneq.dsl.quantum.TopologyEdgeKey] named
+        tuple consisting of `(tag, source_node, target_node)`.
         """
         return (
-            (tag, source_node, destination_node)
+            TopologyEdgeKey(tag, source_node, destination_node)
             for source_node, destination_node, tag in self._graph.edges
         )
 

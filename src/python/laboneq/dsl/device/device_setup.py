@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import attrs
+from typing_extensions import deprecated
 
 from laboneq.core import path as qct_path
 from laboneq.core.exceptions import LabOneQException
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
 from laboneq.data.setup_descriptions import SetupDescription
 from laboneq.dsl.calibration import Calibration
+from laboneq.dsl.calibration._calibration_info import calibration_info
 from laboneq.dsl.device import _device_setup_modifier as setup_modifier
 from laboneq.dsl.device._calibration_mediator import CalibrationMediator
 from laboneq.dsl.device.connection_builder import DeviceSetupInternalException
@@ -226,26 +228,26 @@ class DeviceSetup:
         if calibration_item is None:
             return
         group_name = path_elements.pop(0)
-        calibratable_name = path_elements.pop(0)
+        signal_name = path_elements.pop(0)
         group = root_collection.get(group_name)
         if not group:
             raise LabOneQException(
                 f"group '{group_name}' not found. Available groups: {', '.join(root_collection)}"
             )
         if isinstance(group, LogicalSignalGroup):
-            signal = group.logical_signals.get(calibratable_name)
+            signal = group.logical_signals.get(signal_name)
             if not signal:
-                raise LabOneQException(
-                    f"Logical signal '{calibratable_name}' not found."
-                )
+                raise LabOneQException(f"Logical signal '{signal_name}' not found.")
             signal.calibration = calibration_item
         elif isinstance(group, PhysicalChannelGroup):
-            channel = group.channels.get(calibratable_name)
+            channel = group.channels.get(signal_name)
             if not channel:
-                raise LabOneQException(f"Channel '{calibratable_name}' not found.")
+                raise LabOneQException(f"Channel '{signal_name}' not found.")
             channel.calibration = calibration_item
         else:
-            raise LabOneQException(f"No calibratable item found at {path}")
+            raise LabOneQException(
+                f"No logical signal or physical channel found at {path}"
+            )
 
     def set_calibration(self, calibration: Calibration):
         """Set the calibration of the device setup.
@@ -376,29 +378,36 @@ class DeviceSetup:
         if calibration:
             self.set_calibration(calibration)
 
+    @deprecated(
+        "`DeviceSetup.list_calibratables()` is deprecated."
+        " Use `DeviceSetup.get_calibration()` instead.",
+        category=FutureWarning,
+    )
     def list_calibratables(self):
-        """Load the device setup from a specified file.
+        """Return the calibration status of the logical signals and physical channels.
 
         Returns:
-            calibratables (dict):
-                Dictionary of calibratable objects within the device setup.
-                The dictionary keys are the path string of the calibratable,
-                and the values are again a dictionary with type of the calibratable
-                and whether it is already set or not.
+            calibration_status (dict):
+                Dictionary keyed by the path of each logical signal and physical
+                channel. Each value is a dictionary with the keys `type`, the
+                class path of `SignalCalibration`, and `is_calibrated`, whether
+                the signal is calibrated.
         """
-        calibratables = {
-            **{
-                path: info
+        signals = [
+            *(
+                logical_signal
                 for logical_signal_group in self.logical_signal_groups.values()
-                for path, info in logical_signal_group.list_calibratables().items()
-            },
-            **{
-                path: info
+                for logical_signal in logical_signal_group.logical_signals.values()
+            ),
+            *(
+                channel
                 for physical_channel_group in self.physical_channel_groups.values()
-                for path, info in physical_channel_group.list_calibratables().items()
-            },
+                for channel in physical_channel_group.channels.values()
+            ),
+        ]
+        return {
+            signal.path: calibration_info(signal.is_calibrated()) for signal in signals
         }
-        return calibratables
 
     @classmethod
     def from_descriptor(

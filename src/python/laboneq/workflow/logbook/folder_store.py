@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
+import sys
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -37,13 +39,7 @@ _logger = logging.getLogger(__name__)
 
 def _sanitize_filename(filename: str) -> str:
     """Sanitize a filename to make it Windows compatible."""
-    # TODO: Make this more like slugify and contract multiple - into one.
-    return (
-        filename.replace("/", "-")
-        .replace("\\", "-")
-        .replace(":", "-")
-        .replace("_", "-")
-    )
+    return re.sub(r'[_<>:"/|\\?*\x00-\x1f-]+', "-", filename)
 
 
 class SaveMode(Enum):
@@ -93,7 +89,7 @@ class FolderStore(LogbookStore):
         *,
         save_mode: str | SaveMode = SaveMode.WARN,
     ):
-        self._folder = Path(folder)
+        self._folder = _to_long_path(folder)
         self._folder.mkdir(parents=True, exist_ok=True)
         if serialize is None:
             serialize = default_serialize
@@ -289,7 +285,7 @@ class FolderLogbook(Logbook):
         serialize: Callable[[object, FolderLogbookOpener], None],
         save_mode: SaveMode,
     ) -> None:
-        self._folder = Path(folder)
+        self._folder = _to_long_path(folder)
         self._folder.mkdir(parents=False, exist_ok=False)
         self._log = Path(self._folder / "log.jsonl")
         self._log.touch(exist_ok=False)
@@ -402,12 +398,13 @@ class FolderLogbook(Logbook):
 
         result_dict: dict[str, SimpleType | list[dict[str, str | bool]]] = {}
         for k, v in result.items():
+            key = str(k)
             simple = simple_serialize(v)
             if simple is not NOT_SIMPLE:
-                result_dict[k] = simple
+                result_dict[key] = simple
             else:
-                result_dict[k] = self._save_io(
-                    Artifact(f"{name_hint}.{k}", v),
+                result_dict[key] = self._save_io(
+                    Artifact(f"{name_hint}.{key}", v),
                 )
         return result_dict
 
@@ -558,3 +555,27 @@ class FolderLogbook(Logbook):
                 "artifact_files": ref.as_dicts(),
             },
         )
+
+
+def _to_long_path(path: Path | str) -> Path:
+    r"""Convert the supplied path so that it uses long path names on Windows.
+
+    Prefixing an absolute path on Windows systems with `\\?\` extends the maximum
+    path length to ~32767. For network shares, the prefix must be `\\?\UNC\`
+    instead. This function resolves the provided path and prepends the
+    appropriate prefix.
+
+    For other operating systems, this function converts the input to a Path.
+    """
+    if sys.platform != "win32":
+        return Path(path)
+
+    abs_path = str(Path(path).resolve())
+
+    if abs_path.startswith("\\\\?\\"):
+        return Path(path)
+
+    if abs_path.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + abs_path.removeprefix("\\\\"))
+
+    return Path("\\\\?\\" + abs_path)

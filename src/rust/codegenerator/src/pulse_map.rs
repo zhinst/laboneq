@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use laboneq_common::uid::{PulseParameterUid, PulseUid};
-use laboneq_dsl::{operation::ExternalOrValue, types::ComplexOrFloat};
+use laboneq_dsl::{operation::OpaqueOrValue, types::ComplexOrFloat};
 
 use crate::ir::compilation_job::MixerType;
 use crate::result::WaveformSignatureString;
@@ -28,8 +28,8 @@ pub struct PulseInstance {
     pub modulation_frequency: Option<f64>,
     pub channel: Option<usize>,
     pub needs_conjugate: bool,
-    pub parameters: HashMap<PulseParameterUid, ExternalOrValue>,
-    pub pulse_parameters: HashMap<PulseParameterUid, ExternalOrValue>,
+    pub parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
+    pub pulse_parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
     pub can_compress: bool,
 }
 

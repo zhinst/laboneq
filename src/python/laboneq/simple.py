@@ -21,7 +21,6 @@ from laboneq.dsl import LinearSweepParameter, SweepParameter
 from laboneq.dsl.calibration import (
     AmplifierPump,
     BounceCompensation,
-    Calibratable,
     Calibration,
     CancellationSource,
     ExponentialCompensation,
@@ -87,6 +86,7 @@ from laboneq.dsl.quantum import (
     QuantumPlatform,
     Qubit,
     QubitParameters,
+    TopologyEdgeKey,
     Transmon,
     TransmonParameters,
 )
@@ -134,7 +134,6 @@ __all__ = [
     "AsyncRemoteController",
     "AveragingMode",
     "BounceCompensation",
-    "Calibratable",
     "Calibration",
     "CancellationSource",
     "CarrierType",
@@ -187,6 +186,7 @@ __all__ = [
     "Struct",
     "Sweep",
     "SweepParameter",
+    "TopologyEdgeKey",
     "Transmon",
     "TransmonParameters",
     "Uint8",

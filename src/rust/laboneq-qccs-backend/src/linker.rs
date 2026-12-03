@@ -7,7 +7,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
 
 use laboneq_common::near_time::NtStepKey;
-use laboneq_compiler_py::compiler_backend::{CompilerBackendResult, Linker};
+use laboneq_compiler::compiler_backend::{CompilerBackendResult, Linker};
 use laboneq_error::{LabOneQError, laboneq_error};
 
 use crate::backend::{CodeGenArtifactQccs, QccsCombinedOutput};

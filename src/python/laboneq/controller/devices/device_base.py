@@ -186,10 +186,6 @@ class DeviceBase:
         return False
 
     ### Device linking by trigger chain
-    def remove_all_links(self):
-        self._downlinks.clear()
-        self._uplinks.clear()
-
     def add_downlink(self, linked_device: DeviceBase):
         dev_ref = ref(linked_device)
         if dev_ref not in self._downlinks:
@@ -409,7 +405,8 @@ class DeviceBase:
         if not self._connected:
             return
 
-        self._api = InstrumentConnection()  # TODO(2K): Proper disconnect?
+        self._api.close()
+        self._api = InstrumentConnection()
         self._connected = False
 
     async def disable_outputs(self, outputs: set[int], invert: bool):

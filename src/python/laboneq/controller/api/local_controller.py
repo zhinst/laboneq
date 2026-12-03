@@ -8,17 +8,16 @@ from typing import TYPE_CHECKING, Any
 
 from laboneq.controller.api.controller_api import ControllerAPI
 from laboneq.controller.constants import DEFAULT_TIMEOUT_S, READY_TIMEOUT_S
-from laboneq.controller.controller_core import ControllerCore
 from laboneq.controller.experiment_dispatcher import ExperimentDispatcher
 from laboneq.core.utilities.async_helpers import EventLoopHolder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable
+    from collections.abc import Callable
 
     from laboneq.controller.api.commons import SubmissionHandle
     from laboneq.controller.controller_core import SubmissionStatus
+    from laboneq.core.types.compiled_experiment import CompiledExperiment
     from laboneq.data.instrument_topology import InstrumentTopology
-    from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
     from laboneq.dsl.result.results import Results
 
@@ -39,6 +38,7 @@ class LocalController(ControllerAPI):
         disable_runtime_checks: bool = True,
         timeout_s: float | None = None,
         instrument_topology: InstrumentTopology | None = None,
+        max_concurrent_experiments: int = 1,
     ) -> LocalController:
         """Create an instance of the LocalController and connect it.
 
@@ -47,17 +47,26 @@ class LocalController(ControllerAPI):
         background when it needs the instruments, at most every
         `ControllerCore._RECONNECT_HOLDOFF_S` seconds. With `reset_devices`, the
         first successful connect resets the instruments, and no later one does.
+
+        Runs experiments of different queues at the same time, up to
+        `max_concurrent_experiments`, each over its own connection to the
+        instruments. Raises `LabOneQControllerException` if
+        `max_concurrent_experiments` is above 1 and the instruments run one
+        experiment at a time. Above 1, the callbacks in `neartime_callbacks` can
+        run for several experiments at once, as `laboneq.controller.service`
+        describes.
         """
         if neartime_callbacks is None:
             neartime_callbacks = {}
-        controller = ControllerCore(
+        dispatcher = ExperimentDispatcher.create(
             device_setup=device_setup,
             ignore_version_mismatch=ignore_version_mismatch,
             neartime_callbacks=neartime_callbacks,
+            max_concurrent_experiments=max_concurrent_experiments,
         )
         local_controller = LocalController(
             device_setup=device_setup,
-            dispatcher=ExperimentDispatcher(controller, device_setup),
+            dispatcher=dispatcher,
             instrument_topology=instrument_topology,
             do_emulation=do_emulation,
         )
@@ -110,9 +119,17 @@ class LocalController(ControllerAPI):
         """Shut down the controller and release all resources.
 
         Drops the queued experiments. Waits up to `timeout_s` seconds, or without
-        limit if None, for a running experiment to end, and stops it if it has
-        not. The interfaces do not declare `timeout_s`, which matters only to a
-        caller that bounds its shutdown, such as the controller service.
+        limit if None, for the running experiments to end, and stops those that
+        have not. Waits for each running synchronous near-time callback to
+        return, regardless of `timeout_s`. On `KeyboardInterrupt`, stops the
+        running experiments at once, completes the shutdown, and re-raises the
+        `KeyboardInterrupt`. Waits for the shutdown up to `timeout_s` seconds
+        after the `KeyboardInterrupt`, or without limit if None. If the
+        shutdown has not completed by then, or on a second `KeyboardInterrupt`,
+        raises `KeyboardInterrupt` and abandons the shutdown, which can leave
+        the instruments connected. The interfaces do not declare `timeout_s`,
+        which matters only to a caller that bounds its shutdown, such as the
+        controller service.
         """
         try:
             self._event_loop.run(self._dispatcher.aclose, timeout_s)
@@ -158,27 +175,19 @@ class LocalController(ControllerAPI):
 
     def submit_experiment(
         self,
-        scheduled_experiment: ScheduledExperiment,
+        compiled_experiment: CompiledExperiment,
         handle: SubmissionHandle | None = None,
-        coprocessor_payload_overrides: dict[str, bytes] | None = None,
-        queue_id: Hashable = None,
     ) -> SubmissionHandle:
         """Submit an experiment for execution and return a handle.
-
-        The experiment waits in the queue `queue_id`. Each queue runs its
-        experiments in submission order, and the queues take turns. The
-        interfaces do not declare `queue_id`, which matters only to a caller that
-        queues the experiments of several clients, such as the controller service.
 
         Raises:
             HardwareNotReadyError: The hardware cannot run experiments now.
         """
         return self._event_loop.run(
             self._dispatcher.submit_experiment,
-            scheduled_experiment,
-            queue_id=queue_id,
+            compiled_experiment.scheduled_experiment,
             handle=handle,
-            coprocessor_payload_overrides=coprocessor_payload_overrides,
+            coprocessor_payload_overrides=compiled_experiment.coprocessor_payload_overrides,
         )
 
     def wait_for_experiment(self, handle: SubmissionHandle):

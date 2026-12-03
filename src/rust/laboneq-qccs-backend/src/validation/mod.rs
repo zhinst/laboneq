@@ -11,7 +11,7 @@ mod operations;
 mod ppc_sweeps;
 mod signals;
 
-use laboneq_compiler_py::compiler_backend::ProcessedExperiment;
+use laboneq_compiler::compiler_backend::ProcessedExperiment;
 use laboneq_dsl::ExperimentNode;
 use laboneq_dsl::operation::Operation;
 use laboneq_dsl::types::SectionUid;

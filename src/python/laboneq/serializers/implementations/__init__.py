@@ -11,7 +11,6 @@ from older versions of LabOne Q.
 
 __all__ = [  # noqa: RUF022
     "CompiledExperimentSerializer",
-    "ScheduledExperimentSerializer",
     "CalibrationSerializer",
     "DeviceSetupSerializer",
     "ExperimentSerializer",
@@ -32,10 +31,7 @@ __all__ = [  # noqa: RUF022
 ]
 
 from .calibration import CalibrationSerializer
-from .compiled_experiment import (
-    CompiledExperimentSerializer,
-    ScheduledExperimentSerializer,
-)
+from .compiled_experiment import CompiledExperimentSerializer
 from .device_setup import DeviceSetupSerializer
 from .enums import LabOneQEnumSerializer
 from .experiment import ExperimentSerializer

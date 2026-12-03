@@ -123,7 +123,7 @@ class DeviceCollection:
         disable_runtime_checks: bool = False,
     ):
         await self._prepare_data_servers(do_emulation=do_emulation)
-        self._prepare_devices()
+        await for_each(self._prepare_devices(), DeviceBase.disconnect)
         await self.for_each(
             DeviceBase.connect,
             emulator_state=self.emulator_state if do_emulation else None,
@@ -204,6 +204,7 @@ class DeviceCollection:
     async def disconnect(self):
         await self.for_each(DeviceBase.disconnect)
         self._devices = {}
+        self._data_servers.close()
         self._data_servers = DataServerConnections()
         self._emulator_state = None
 
@@ -269,13 +270,24 @@ class DeviceCollection:
         return [item for result in results for item in result]
 
     async def _prepare_data_servers(self, do_emulation: bool):
-        updated_data_servers = DataServerConnections()
-        for server_uid, server_qualifier in self._ds.servers:
-            existing = updated_data_servers.get(server_uid)
-            if existing is not None and existing.server_qualifier == server_qualifier:
-                updated_data_servers.add(server_uid, self._data_servers.get(server_uid))
-                continue
+        """Connect to the data servers of the device setup.
 
+        Closes the connections it replaces. If connecting fails, closes the
+        connections it opened.
+        """
+        updated_data_servers = DataServerConnections()
+        try:
+            await self._connect_data_servers(updated_data_servers, do_emulation)
+        except BaseException:
+            updated_data_servers.close()
+            raise
+        self._data_servers.close()
+        self._data_servers = updated_data_servers
+
+    async def _connect_data_servers(
+        self, updated_data_servers: DataServerConnections, do_emulation: bool
+    ):
+        for server_uid, server_qualifier in self._ds.servers:
             if server_qualifier.port == -1:  # Dummy server
                 data_server_connection = None
             else:
@@ -295,29 +307,24 @@ class DeviceCollection:
                     self._ds.server_device_serials(server_uid),
                 )
             updated_data_servers.add(server_uid, data_server_connection)
-        self._data_servers = updated_data_servers
 
-    def _prepare_devices(self):
+    def _prepare_devices(self) -> list[DeviceBase]:
+        """Create the devices of the device setup, and return those they replace."""
         updated_devices: dict[str, DeviceBase] = {}
         for device_qualifier in self._ds.devices:
-            device = self._devices.get(device_qualifier.uid)
-            if device is None or device.device_qualifier != device_qualifier:
-                data_server = self._data_servers.get(device_qualifier.server_uid)
-                server_qualifier = (
-                    ServerQualifier()
-                    if data_server is None
-                    else data_server.server_qualifier
-                )
-                setup_caps = (
-                    self._ds.setup_caps
-                    if data_server is None
-                    else data_server.setup_caps
-                )
-                device = DeviceFactory.create(
-                    server_qualifier, device_qualifier, setup_caps
-                )
-            device.remove_all_links()
-            updated_devices[device_qualifier.uid] = device
+            data_server = self._data_servers.get(device_qualifier.server_uid)
+            server_qualifier = (
+                ServerQualifier()
+                if data_server is None
+                else data_server.server_qualifier
+            )
+            setup_caps = (
+                self._ds.setup_caps if data_server is None else data_server.setup_caps
+            )
+            updated_devices[device_qualifier.uid] = DeviceFactory.create(
+                server_qualifier, device_qualifier, setup_caps
+            )
+        replaced = list(self._devices.values())
         self._devices = updated_devices
 
         # Update device links and leader/follower status
@@ -339,6 +346,7 @@ class DeviceCollection:
                 device_qualifier.options.force_internal_clock_source
             )
             dev.update_from_device_setup(self._ds)
+        return replaced
 
     async def fetch_device_errors(self) -> str | None:
         all_errors: list[str] = []
@@ -371,6 +379,7 @@ class DeviceErrorSeverity(Enum):
     info = 0
     warning = 1
     error = 2
+    failure = 3
 
 
 def decode_errors(errors: str | list[str], dev_repr: str) -> list[str]:
@@ -392,6 +401,7 @@ def decode_errors(errors: str | list[str], dev_repr: str) -> list[str]:
             if severity in [
                 DeviceErrorSeverity.warning,
                 DeviceErrorSeverity.error,
+                DeviceErrorSeverity.failure,
             ] and (message["code"] not in SUPPRESSED_WARNINGS):
                 collected_messages.append(
                     f"{dev_repr}: ({message['code']}) {message['message']}"

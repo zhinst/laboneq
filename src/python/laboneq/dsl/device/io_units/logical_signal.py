@@ -6,10 +6,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import attrs
+from typing_extensions import deprecated
 
 from laboneq.core.exceptions.laboneq_exception import LabOneQException
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
-from laboneq.dsl.calibration.calibratable import Calibratable
+from laboneq.dsl.calibration._calibration_info import calibration_info
 from laboneq.dsl.calibration.mixer_calibration import MixerCalibration
 from laboneq.dsl.calibration.signal_calibration import (
     SignalCalibration,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 @classformatter
 @attrs.define(repr=False, slots=False)
-class LogicalSignal(Calibratable):
+class LogicalSignal:
     uid: str
     direction: IODirection | None = None
     name: str | None = None
@@ -233,6 +234,15 @@ class LogicalSignal(Calibratable):
 
     def is_calibrated(self) -> bool:
         return self.calibration is not None
+
+    @deprecated(
+        "`LogicalSignal.create_info()` is deprecated."
+        " Use `LogicalSignal.is_calibrated()` instead.",
+        category=FutureWarning,
+    )
+    def create_info(self) -> dict:
+        """Return the `SignalCalibration` class path and whether the signal is calibrated."""
+        return calibration_info(self.is_calibrated())
 
     def reset_calibration(self):
         self.calibration = None

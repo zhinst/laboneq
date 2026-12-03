@@ -1,0 +1,122 @@
+// Copyright 2025 Zurich Instruments AG
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::HashMap;
+
+use laboneq_common::device_traits::DeviceTraits;
+use laboneq_common::types::{AwgKey, PhysicalDeviceUid, SignalKind};
+use laboneq_dsl::types::{AmplifierPump, DeviceUid, Oscillator, OscillatorKind, SignalUid};
+use laboneq_ir::signal::Signal;
+use laboneq_scheduler::SignalInfo;
+
+use laboneq_units::duration::{Duration, Frequency, Hertz, Second};
+
+/// A view over a signal.
+///
+/// Provides convenient access to signal and device properties.
+#[derive(Debug, Clone, PartialEq, Copy)]
+pub(crate) struct SignalView<'a> {
+    signal: &'a Signal,
+}
+
+impl SignalView<'_> {
+    pub(crate) fn new(signal: &Signal) -> SignalView<'_> {
+        SignalView { signal }
+    }
+
+    pub(crate) fn uid(&self) -> SignalUid {
+        self.signal.uid
+    }
+
+    pub(crate) fn awg_key(&self) -> &AwgKey {
+        &self.signal.awg_key
+    }
+
+    pub(crate) fn automute(&self) -> bool {
+        self.signal.automute
+    }
+
+    pub(crate) fn device_uid(&self) -> DeviceUid {
+        self.signal.device_uid
+    }
+
+    /// Physical device this signal's device maps to.
+    /// This UID is used to group virtual devices that share the same
+    /// physical hardware, enabling proper device detection.
+    pub(crate) fn physical_device_uid(&self) -> PhysicalDeviceUid {
+        self.signal.physical_device_uid
+    }
+
+    pub(crate) fn device_traits(&self) -> &'static DeviceTraits {
+        self.signal.traits
+    }
+
+    pub(crate) fn sampling_rate(&self) -> f64 {
+        self.signal.sampling_rate
+    }
+
+    pub(crate) fn signal_kind(&self) -> &SignalKind {
+        &self.signal.kind
+    }
+
+    pub(crate) fn is_hardware_modulated(&self) -> bool {
+        self.signal
+            .oscillator
+            .as_ref()
+            .is_some_and(|osc| matches!(osc.kind, OscillatorKind::Hardware))
+    }
+}
+
+impl SignalInfo for SignalView<'_> {
+    fn uid(&self) -> SignalUid {
+        self.uid()
+    }
+
+    fn awg_key(&self) -> AwgKey {
+        *self.awg_key()
+    }
+
+    fn sampling_rate(&self) -> f64 {
+        self.sampling_rate()
+    }
+
+    fn sequencer_rate(&self) -> f64 {
+        self.sampling_rate() / self.device_traits().sample_multiple as f64
+    }
+
+    fn oscillator_set_latency(&self) -> Duration<Second> {
+        self.signal.oscillator_times.set_latency
+    }
+
+    fn oscillator_reset_duration(&self) -> Duration<Second> {
+        self.signal.oscillator_times.reset_duration
+    }
+
+    fn lo_frequency_granularity(&self) -> Option<Frequency<Hertz>> {
+        self.device_traits().lo_frequency_granularity
+    }
+
+    fn oscillator(&self) -> Option<&Oscillator> {
+        self.signal.oscillator.as_ref()
+    }
+
+    fn supports_initial_oscillator_frequency(&self) -> bool {
+        self.device_traits().supports_initial_oscillator_frequency
+    }
+
+    fn amplifier_pump(&self) -> Option<&AmplifierPump> {
+        self.signal.amplifier_pump.as_ref()
+    }
+
+    fn supports_multiple_acquisition_lengths(&self) -> bool {
+        self.device_traits().supports_multiple_acquisition_lengths
+    }
+}
+
+/// Build signal views for all signals of the setup.
+pub(crate) fn signal_views(signals: &[Signal]) -> HashMap<SignalUid, SignalView<'_>> {
+    signals
+        .iter()
+        .map(|signal| (signal.uid, SignalView::new(signal)))
+        .collect()
+}

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from laboneq.controller.backend_runtime_state import BackendRuntimeState
     from laboneq.controller.callback_channel import CallbackChannel, DoneStatus
+    from laboneq.controller.controller_backend import SystemMonitor
     from laboneq.controller.devices.device_utils import NodeCollector
     from laboneq.controller.recipe_processor import (
         RecipeData,
@@ -73,11 +74,13 @@ class ControllerSubmission:
     coprocessor_payload_overrides: dict[str, bytes] = field(default_factory=dict)
     # Set once the terminal message went to the callback channel.
     outcome_reported: bool = False
+    # `SystemMonitor.setup_description_generation` when the submission was prepared.
+    setup_description_generation: int = 0
 
 
 def _complete_submission(submission: ControllerSubmission) -> None:
     """Resolves the submission with its results and reports the outcome to the client."""
-    # The SIGINT handler may have cancelled `completion_future`.
+    # A shutdown ends a running submission before its run has finalized.
     if not submission.completion_future.done():
         submission.completion_future.set_result(submission.results_builder)
     _notify_callback_channel_done(submission)
@@ -159,18 +162,21 @@ class ControllerCore:
 
     All its coroutines must run on one event loop, because its futures, tasks
     and queues are bound to the loop they were created on.
+
+    Several cores can share `system_monitor`, the `SystemMonitor` of the
+    instruments. The core reads the monitor and never connects or disconnects
+    it.
     """
 
     #: Minimum time between connect attempts while the instruments are not connected.
     _RECONNECT_HOLDOFF_S: float = CONNECT_CHECK_HOLDOFF
-    #: Delay between successive readiness checks in `wait_until_ready`.
-    _READY_POLL_INTERVAL_S: float = 0.1
 
     def __init__(
         self,
         device_setup: DeviceSetup,
         ignore_version_mismatch: bool,
         neartime_callbacks: dict[str, Callable],
+        system_monitor: SystemMonitor,
     ):
         self._ignore_version_mismatch = ignore_version_mismatch
         self._do_emulation = True
@@ -186,6 +192,7 @@ class ControllerCore:
             self._check_zhinst_core_version_support(client_version)
         self._setup_caps = SetupCaps(client_version=client_version)
 
+        self._system_monitor = system_monitor
         self._backend = create_controller_backend(
             device_setup=device_setup,
             setup_caps=self._setup_caps,
@@ -216,6 +223,11 @@ class ControllerCore:
             raise LabOneQControllerException(err_msg)
 
     @property
+    def supports_concurrent_experiments(self) -> bool:
+        """Whether several cores can run experiments on the same instruments at once."""
+        return self._backend.supports_concurrent_experiments
+
+    @property
     def setup_caps(self) -> SetupCaps:
         return self._setup_caps
 
@@ -226,27 +238,23 @@ class ControllerCore:
     @property
     def setup_description(self) -> SetupDescription | None:
         """Setup description from connected device, if any."""
-        return self._backend.setup_description
+        return self._system_monitor.setup_description
 
     async def get_not_ready_reason(self) -> str | None:
-        """Return why the instruments cannot run experiments now, or None if they can.
+        """Return why the core cannot run experiments now, or None if it can.
 
+        The core cannot if its connection is down, or if the instruments cannot.
         If the last connect failed, starts another attempt in the background and
         reports the failure until an attempt succeeds.
         """
+        return self.current_not_ready_reason()
+
+    def current_not_ready_reason(self) -> str | None:
+        """Returns what `get_not_ready_reason` returns, without awaiting."""
         self._start_reconnect_if_needed()
         if self._connect_error is not None:
             return f"Not connected to the instruments: {self._connect_error}"
-        return self._backend.not_ready_reason
-
-    async def wait_until_ready(self, timeout_s: float):
-        deadline = time.monotonic() + timeout_s
-        while (reason := await self.get_not_ready_reason()) is not None:
-            if time.monotonic() >= deadline:
-                raise HardwareNotReadyError(
-                    f"Not ready after {timeout_s:g} s. {reason}"
-                )
-            await asyncio.sleep(self._READY_POLL_INTERVAL_S)
+        return self._system_monitor.not_ready_reason or self._backend.not_ready_reason
 
     async def _raise_if_not_ready_async(self):
         not_ready_reason = await self.get_not_ready_reason()
@@ -262,6 +270,9 @@ class ControllerCore:
     ):
         for param, value in sweep_params_tracker.updated_params():
             recipe_data.attribute_value_tracker.update(param, value)
+        not_ready_reason = self.current_not_ready_reason()
+        if not_ready_reason is not None:
+            raise RecoverableExecutionError(not_ready_reason)
         await self._backend.prepare_nt_step(
             recipe_data=recipe_data,
             nt_step=nt_step,
@@ -375,7 +386,7 @@ class ControllerCore:
 
     async def ensure_setup_description(self):
         await self._raise_if_not_ready_async()
-        await self._backend.ensure_setup_description()
+        await self._system_monitor.ensure_setup_description()
 
     async def merge_setup_description(
         self, instrument_topology: InstrumentTopology
@@ -450,11 +461,13 @@ class ControllerCore:
             ),
             callback_channel=callback_channel,
             coprocessor_payload_overrides=dict(coprocessor_payload_overrides or {}),
+            setup_description_generation=self._system_monitor.setup_description_generation,
         )
         return submission
 
     async def wait_submission(self, submission: ControllerSubmission):
-        await submission.completion_future
+        # Cancelling the wait must leave the submission running.
+        await asyncio.shield(submission.completion_future)
 
     def abort_submission(self, submission: ControllerSubmission, reason: str) -> None:
         """Ends `submission` with `reason` recorded as its execution error."""
@@ -473,15 +486,34 @@ class ControllerCore:
         await self._result_collector.cancel()
 
     async def execute_submission(self, submission: ControllerSubmission):
-        """Runs `submission` to its end, and records errors in its results."""
+        """Runs `submission` to its end, and records errors in its results.
+
+        Ends `submission` without running it if the setup description of the
+        instruments changed since it was prepared. Records a cancellation as an
+        execution error too, and re-raises it.
+        """
+        if (
+            submission.setup_description_generation
+            != self._system_monitor.setup_description_generation
+        ):
+            self.abort_submission(
+                submission,
+                "The setup description of the instruments changed after the "
+                "experiment was submitted. Compile the experiment again and "
+                "submit it.",
+            )
+            return
         try:
             await self._execute_compiled_async(submission=submission)
         except Exception as e:
             # Raised before the near-time loop ended, so it stopped the run.
             submission.results_builder.add_fatal_error(([], "", error_message(e)))
             _complete_submission(submission)
+        except asyncio.CancelledError:
+            raise
         except BaseException:
-            # A cancelled run queues no finalizing item, so report its outcome here.
+            # A run interrupted by anything but a cancellation queues no
+            # finalizing item, so report its outcome here.
             _notify_callback_channel_done(submission)
             raise
 
@@ -530,6 +562,19 @@ class ControllerCore:
                 loop_ended = True
 
                 _logger.info("Finished near-time execution.")
+        except asyncio.CancelledError:
+            # Finalizing completes the submission, so the error must be
+            # recorded before it is queued.
+            if not submission.completion_future.done():
+                submission.results_builder.add_execution_error(
+                    ([], "", "The experiment was cancelled while it ran.")
+                )
+            # Finalizing reads the results of the steps that ran, then completes
+            # the submission.
+            await self._result_collector.submit(
+                NtStepResultContext.finalizing(execution_context)
+            )
+            raise
         except Exception as e:
             if not loop_ended:
                 raise

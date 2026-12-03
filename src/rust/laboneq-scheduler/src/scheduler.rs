@@ -20,21 +20,21 @@ use crate::ExperimentContext;
 use crate::FeedbackCalculator;
 use crate::add_initial_conditions::add_initial_conditions;
 use crate::adjust_acquire_lengths::adjust_acquisition_lengths;
-use crate::analysis::validate_ir;
+use crate::analysis::validate_tree;
+use crate::build_ir::build_ir;
 use crate::build_preambles::build_preambles;
+use crate::build_tree::build_tree;
 use crate::chunk_experiment::slice_chunked_parameters;
 use crate::collect_signals_and_accesses::collect_signals_and_accesses;
 use crate::compute_grids::compute_grids;
 use crate::error::Result;
-use crate::ir_unroll::unroll_loops;
-use crate::lower_experiment::lower_to_ir;
-use crate::resolve_parameters::resolve_parameters;
+use crate::resolve_lengths::resolve_lengths;
 use crate::resolve_ppc_steps_lengths::resolve_ppc_steps_lengths;
 use crate::resolve_repetition_mode::resolve_repetition_mode;
-use crate::scheduled_to_ir::scheduled_node_to_ir_node;
 use crate::signal_grids::SignalGrids;
 use crate::signal_info::SignalInfo;
 use crate::timing_resolver::calculate_timing;
+use crate::unroll_loops::unroll_loops;
 use crate::utils::check_tinysample_commensurability;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,35 +64,31 @@ pub fn schedule_experiment<T: SignalInfo>(
     // TODO: Preferably move chunking after scheduling after Rust migration.
     // Currently not possible as the scheduling in called per chunk.
     if let Some(chunking_info) = &chunking_info {
-        slice_chunked_parameters(real_time_root, &mut context.parameters, chunking_info)?;
+        slice_chunked_parameters(&mut context.parameters, chunking_info);
     }
     // TODO: Where in the IR tree `acquisition_type` should be stored?
     let acquisition_type =
         find_acquisition_type(real_time_root).expect("Unspecified acquisition type.");
     let grids = SignalGrids::new(context.signals.values())?;
-    let mut scheduled_node = lower_to_ir(real_time_root, &context, near_time_parameters, &grids)?;
-    add_initial_conditions(
-        &mut scheduled_node,
-        &context,
-        near_time_parameters,
-        grids.system_grid(),
-    )?;
+    let mut scheduled_node = build_tree(real_time_root, &context, near_time_parameters, &grids)?;
+    add_initial_conditions(&mut scheduled_node, &context, near_time_parameters)?;
     collect_signals_and_accesses(&mut scheduled_node);
     build_preambles(&mut scheduled_node, &context, &grids)?;
 
     resolve_repetition_mode(&mut scheduled_node)?;
-    validate_ir(&scheduled_node)?;
+    validate_tree(&scheduled_node)?;
     compute_grids(&mut scheduled_node, &grids);
     resolve_ppc_steps_lengths(&mut scheduled_node, context.signals);
     adjust_acquisition_lengths(&mut scheduled_node, context.signals, acquisition_type);
     unroll_loops(&mut scheduled_node);
-    resolve_parameters(
+    resolve_lengths(
         &mut scheduled_node,
         &context.parameters,
         near_time_parameters,
+        &grids,
     )?;
     // Calculate the timing of the scheduled experiment
-    let mut timing_result = calculate_timing(&mut scheduled_node, feedback_calculator)?;
+    let mut timing_result = calculate_timing(&mut scheduled_node, &grids, feedback_calculator)?;
     if timing_result.has_warnings() {
         timing_result.deduplicate_warnings();
         warn!(
@@ -100,7 +96,12 @@ pub fn schedule_experiment<T: SignalInfo>(
             resolve_ids(&timing_result.to_string(), context.id_store)
         );
     }
-    let ir_node = scheduled_node_to_ir_node(scheduled_node);
+    let ir_node = build_ir(
+        scheduled_node,
+        &grids,
+        &context.parameters,
+        near_time_parameters,
+    )?;
     let exp = ScheduledExperiment {
         root: ir_node,
         parameters: context.parameters,

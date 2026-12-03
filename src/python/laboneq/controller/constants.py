@@ -16,7 +16,7 @@ READY_TIMEOUT_S = 120.0
 # X-LabOneQ-Protocol-Version header. Anything that talks to the service without
 # being shipped alongside it is compatible by this version rather than by a
 # LabOne Q release version, so the two move independently.
-PROTOCOL_VERSION = "1.0"
+PROTOCOL_VERSION = "2.0"
 
 PROTOCOL_VERSION_HEADER = "X-LabOneQ-Protocol-Version"
 """Header carrying :data:`PROTOCOL_VERSION` on REST requests."""
@@ -32,7 +32,11 @@ The id is 32 hexadecimal digits.
 CALLBACK_CHANNEL_ABSENCE_TIMEOUT_S = 60.0
 
 SERVICE_SHUTDOWN_TIMEOUT_S = 5.0
-"""How long the controller service waits for a running experiment when it shuts down."""
+"""How long the controller service waits for the running experiments when it shuts down.
+
+The service waits for each running synchronous near-time callback to return,
+even past this time.
+"""
 
 PIPELINER_RELOAD_WORST_CASE = 1500e-6  # sec
 

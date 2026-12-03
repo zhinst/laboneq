@@ -1,3 +1,61 @@
+# LabOne Q 27.1.0b2 (2026-12-03)
+
+## Features
+
+- Synchronous near-time callbacks run in a worker thread so that the event loop of LabOne Q can handle a cancellation of the run and, on the controller service, other requests while a callback runs. Successive calls of a callback may run on different threads, so a callback must not rely on thread-local state, or on objects that work only in the thread that created them.
+- The folder store now supports paths longer than 260 characters on Windows systems.
+- Added the context manager `QuantumOperations.reserve_only_used_lines`. Inside it, each operation reserves only the signal lines that it uses, so operations that do not use the same line can overlap.
+- Added `QPU.copy()`, which returns a copy of a QPU with its own quantum elements, groups, quantum operations and topology edges. Calling `update` on the copy leaves the original QPU unchanged.
+- Added the `TopologyEdgeKey` named tuple, i.e., the key `(tag, source_node, target_node)` of a QPU topology edge, along with a `TopologyEdge.key` property. Extended the `FolderStore` serializer to support dictionaries with `TopologyEdgeKey` keys.
+
+## Bug Fixes
+
+- Fixed a bug where signals that an experiment declares but never plays or acquires on could take up the hardware oscillators of a channel, so that compilation failed with "No free hardware oscillators available". The signals that the experiment uses now get the oscillators first.
+- Fixed a bug where spectroscopy on an SHFQA or SHFQC could silently measure at the wrong frequency. When an experiment declared the measure and acquire lines of several qubits on one QA channel but measured on only one pair, the channel could run at the frequency of another pair. It now runs at the frequency of the pair that the experiment measures on. Measuring on a second pair of the same QA channel in spectroscopy mode now fails with "No free hardware oscillators available", because the channel has a single oscillator in that mode.
+- Fixed a bug where, since 26.4.0, the markers of an IQ signal on an HDAWG did not reach the trigger outputs unless the signal used AWG core 0 (`SIGOUTS/0` and `SIGOUTS/1`). LabOne Q now routes `marker1` and `marker2` to the trigger outputs of every AWG core.
+- Fixed a bug where Ctrl-C during a `Session` call canceled every task of the controller, including the tasks that outlive the call, and `Session.run` raised `CancelledError`. A `KeyboardInterrupt` during `Session.run` now stops the experiment, records "The experiment was cancelled while it ran." in its execution errors, and is re-raised. The session then runs the next experiment as usual. A `KeyboardInterrupt` during `Session.disconnect` stops a running experiment and completes the disconnect before it is re-raised. A second `KeyboardInterrupt` during the call is raised at once.
+
+  Ctrl-C raises `KeyboardInterrupt` through the default `SIGINT` handler of Python, and `Session` calls no longer replace a `SIGINT` handler that the user installed, even one that does not raise `KeyboardInterrupt`.
+- Fixed a bug where running an experiment on QCCS failed with a `ValueError` when an instrument reported a failure, such as a lost reference clock. Such failures are now reported as device errors.
+- Fixed a bug where the `FolderStore` could not save a dictionary or tuple that mixes `QuantumParameters` and other values, such as `temporary_parameters` that give one qubit a `QuantumParameters` and another a dict of changes. Each `QuantumParameters` value is saved in its serialized form.
+
+## Deprecation Notices
+
+- Deprecated calling a quantum operation with `.omit_reserves`, such as `qops.measure.omit_reserves(q, handle)`. Call the operations inside the context `qops.reserve_only_used_lines()` instead. Within the context, each operation reserves only the signal lines that it uses. Operations called inside another operation still run in the same order as outside of the context.
+- `DeviceSetup.list_calibratables()`, `Experiment.list_calibratables()`, `LogicalSignalGroup.list_calibratables()` and `PhysicalChannelGroup.list_calibratables()` are deprecated and will be removed in v27.4.0. To inspect the calibration of a device setup or an experiment, use `DeviceSetup.get_calibration()` or `Experiment.get_calibration()`.
+- `LogicalSignal.create_info()`, `PhysicalChannel.create_info()` and `ExperimentSignal.create_info()` are deprecated and will be removed in v27.4.0. Use `is_calibrated()` instead.
+
+## Removals from the Codebase
+
+- **Breaking change:** Removed redundant or obsolete helper code for the examples from `laboneq.contrib.example_helpers`:
+
+  - the `qubit_helper` module and its `flatten` function
+  - `plot_helpers.plot2d_abs`. Use `plot_results` instead.
+  - `example_notebook_helper.create_dummy_qubit` and `create_dummy_transmons`. Use `generate_device_setup_qubits` instead, which returns the qubits together with the device setup.
+  - `device_setup_helper.connect_zsync` and `return_instrument_zsync_ports`. They are not needed, as `Session.connect()` sets ZSync as the reference clock of the follower instruments and reads the ZSync port of each instrument from the PQSC or QHUB.
+  - the deprecated `query_zsync` argument of `generate_device_setup` and `generate_device_setup_qubits`, which did not have any effect
+- **Breaking change:** Removed the `Calibratable` class, the base class of `LogicalSignal`, `PhysicalChannel` and `ExperimentSignal`. Importing `Calibratable` from `laboneq.simple` or `laboneq.dsl.calibration` now raises an `ImportError`.
+- **Breaking change:** Removed the `laboneq.contrib.beautyprint` package. Its `bprint` function has raised a `TypeError` for `Experiment` and `Section` objects since version 2.50.0. Print the object instead, for example `print(experiment)`, to see its sections and operations as a tree.
+- A `ScheduledExperiment` can no longer be JSON serialized. Save the `CompiledExperiment` instead. It stores the compiler output.
+- `RemoteController.submit_experiment()` and `AsyncRemoteController.submit_experiment()` take a `CompiledExperiment` instead of a `ScheduledExperiment`. A client and a controller service must both run this release or later. A submission between this release and an earlier one fails with the error code `VERSION_MISMATCH` or `INVALID_EXPERIMENT_PAYLOAD`.
+
+## Applications Library
+
+### Features
+
+- **Breaking change:** The analyses of the `chevron`, `jazz` and `phase_correction` contrib experiments key their edge parameters and fit results by `TopologyEdgeKey` instead of strings of the form `"tag:source:target"`, and the experiments update the QPU with `update_qpu`. Look up an entry with `TopologyEdgeKey("cz", "q0", "q1")` or the tuple `("cz", "q0", "q1")` instead of `"cz:q0:q1"`.
+
+### Bug Fixes
+
+- Fixed a bug where running the `zz_coupling_strength` contrib experiment with both the `evaluate` and `update` options failed. The `evaluate_experiment` task now keys the evaluation flags by coupler UID.
+- Fixed a bug where trying to save the `para_cz_*` contrib experiments to a `FolderStore` resulted in a `SerializationNotSupportedError`. Their analysis workflows now key the edge parameters by `TopologyEdgeKey` instead of plain tuples.
+- Fixed a bug where running the `drag_q_scaling` experiment on a single qubit with the `evaluate` option raised a `TypeError`.
+- Fixed a bug where running the contrib `time_rabi` experiment with the `evaluate` option raised a `TypeError`. Its analysis workflow returns the extracted qubit parameters, like the `amplitude_rabi` analysis.
+
+### Deprecation Notices
+
+- The `update_qpu_edges` task is deprecated and will be removed in v27.4.0. It emits a `FutureWarning`. Use `update_qpu` with edge keys of type `TopologyEdgeKey` instead, which the logbook stores can save.
+
 # LabOne Q 27.1.0b1 (2026-11-19)
 
 ## Features

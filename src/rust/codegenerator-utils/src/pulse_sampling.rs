@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_dsl::operation::ExternalOrValue;
+use laboneq_dsl::operation::OpaqueOrValue;
 use laboneq_dsl::types::{self, NumericLiteral, PulseFunction, PulseParameterUid, PulseUid};
 use laboneq_pulse_sampling::builtin::{BuiltinPulse, ParameterValue, Parameters};
 use laboneq_pulse_sampling::{EnvelopeShape, FunctionalShape};
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 /// Resolves the pulse `parameters` that sampling reads: those of standard pulses,
 /// and the `amplitude` scaling factor, `None` when it is not a number.
 pub fn resolve_pulse_parameters(
-    parameters: Option<&HashMap<PulseParameterUid, ExternalOrValue>>,
+    parameters: Option<&HashMap<PulseParameterUid, OpaqueOrValue>>,
     id_store: &NamedIdStore,
 ) -> (Parameters, Option<Complex64>) {
     let mut resolved = Parameters::default();
@@ -42,10 +42,10 @@ pub fn resolve_pulse_parameters(
 
 /// Returns the factor by which an `amplitude` pulse parameter scales a pulse:
 /// 0 or 1 for a boolean, `None` when not a number.
-fn amplitude_factor(parameter: &ExternalOrValue) -> Option<Complex64> {
+fn amplitude_factor(parameter: &OpaqueOrValue) -> Option<Complex64> {
     match parameter {
-        ExternalOrValue::ValueOrParameter(value) => value.value().map(|v| v.to_complex()),
-        ExternalOrValue::Bool(value) => Some(Complex64::from(f64::from(u8::from(*value)))),
+        OpaqueOrValue::ValueOrParameter(value) => value.value().map(|v| v.to_complex()),
+        OpaqueOrValue::Bool(value) => Some(Complex64::from(f64::from(u8::from(*value)))),
         _ => None,
     }
 }
@@ -57,7 +57,7 @@ pub struct PulseSpec<'a> {
     pub pulse_id: Option<PulseUid>,
     pub function: &'a PulseFunction,
     /// Pulse parameters, as pulse functions receive them.
-    pub parameters: Option<&'a HashMap<PulseParameterUid, ExternalOrValue>>,
+    pub parameters: Option<&'a HashMap<PulseParameterUid, OpaqueOrValue>>,
 }
 
 impl PulseSpec<'_> {
@@ -71,15 +71,15 @@ impl PulseSpec<'_> {
     }
 }
 
-fn value(value: &ExternalOrValue) -> ParameterValue {
+fn value(value: &OpaqueOrValue) -> ParameterValue {
     match value {
-        ExternalOrValue::ValueOrParameter(value) => match value.value() {
+        OpaqueOrValue::ValueOrParameter(value) => match value.value() {
             Some(NumericLiteral::Int(value)) => ParameterValue::Int(value),
             Some(NumericLiteral::Float(value)) => ParameterValue::Float(value),
             Some(NumericLiteral::Complex(_)) | None => ParameterValue::Opaque,
         },
-        ExternalOrValue::Bool(value) => ParameterValue::Bool(*value),
-        ExternalOrValue::ExternalParameter(_) | ExternalOrValue::None => ParameterValue::Opaque,
+        OpaqueOrValue::Bool(value) => ParameterValue::Bool(*value),
+        OpaqueOrValue::Opaque(_) | OpaqueOrValue::None => ParameterValue::Opaque,
     }
 }
 

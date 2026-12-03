@@ -12,7 +12,7 @@ use capnp::Error as CapnpError;
 use crate::setup_description::ReferenceClock;
 use laboneq_common::device_options::DeviceOptions;
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_compiler_py::capnp_setup_description::SetupDescriptionPayload;
+use laboneq_compiler::capnp_setup_description::SetupDescriptionPayload;
 use laboneq_error::laboneq_error;
 use laboneq_qccs_capnp::setup::v1::setup_description_capnp as schema;
 

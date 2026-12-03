@@ -9,8 +9,7 @@ use pyo3::types::PyDict;
 
 use laboneq_common::compiler_settings::CompilerSettings;
 use laboneq_common::settings::{SettingSpec, SettingValue};
-
-use crate::error::LabOneQException;
+use laboneq_error::LabOneQException;
 
 /// Read the compiler settings a caller passed, keeping each value's type.
 ///

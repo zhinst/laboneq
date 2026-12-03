@@ -6,10 +6,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import attrs
+from typing_extensions import deprecated
 
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
 from laboneq.dsl.calibration import SignalCalibration
-from laboneq.dsl.calibration.calibratable import Calibratable
+from laboneq.dsl.calibration._calibration_info import calibration_info
 from laboneq.dsl.device.io_units.logical_signal import (
     resolve_logical_signal_ref,
 )
@@ -36,8 +37,8 @@ def experiment_signal_id_generator():
 
 
 @classformatter
-@attrs.define(init=False)
-class ExperimentSignal(Calibratable):
+@attrs.define(init=False, slots=False)
+class ExperimentSignal:
     """A signal within an experiment.
 
     Experiment signals are mapped to logical signals before an
@@ -399,6 +400,15 @@ class ExperimentSignal(Calibratable):
                 True if the signal has calibration set. False otherwise.
         """
         return self.calibration is not None
+
+    @deprecated(
+        "`ExperimentSignal.create_info()` is deprecated."
+        " Use `ExperimentSignal.is_calibrated()` instead.",
+        category=FutureWarning,
+    )
+    def create_info(self) -> dict:
+        """Return the `SignalCalibration` class path and whether the signal is calibrated."""
+        return calibration_info(self.is_calibrated())
 
     def reset_calibration(self, calibration: SignalCalibration | None = None):
         """Reset the calibration and apply the specified new calibration

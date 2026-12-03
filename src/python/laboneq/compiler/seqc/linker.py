@@ -187,6 +187,15 @@ def _check_compatibility(this: CombinedRTOutputSeqC, new: SeqCGenOutput):
             for c in channels
         }
 
+    def hardware_oscillators(
+        channels: dict[AwgKey, list[codegen_rs.ChannelProperties]],
+    ) -> dict[str, int | None]:
+        return {
+            c.signal: None if (osc := c.hardware_oscillator) is None else osc.index
+            for channels in channels.values()
+            for c in channels
+        }
+
     if scheduler_delays(this.channel_properties) != scheduler_delays(
         new.channel_properties
     ):
@@ -205,6 +214,14 @@ def _check_compatibility(this: CombinedRTOutputSeqC, new: SeqCGenOutput):
         raise LabOneQException("Measurements do not match between real-time iterations")
     if this.integration_times != new.integration_times:
         raise LabOneQException("Measurements do not match between real-time iterations")
+    # The instruments get the oscillators of the first iteration only. The code
+    # generator allocates the same ones in every iteration; this guards that.
+    if hardware_oscillators(this.channel_properties) != hardware_oscillators(
+        new.channel_properties
+    ):
+        raise LabOneQException(
+            "Hardware oscillators do not match between real-time iterations"
+        )
     if this.feedback_register_configurations != new.feedback_register_configurations:
         raise LabOneQException(
             "Feedback register configurations do not match between real-time iterations"

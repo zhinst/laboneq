@@ -12,16 +12,15 @@ use codegenerator_py::{
 use laboneq_common::compiler_settings::CompilerSettings;
 use laboneq_common::named_id::NamedIdStore;
 use laboneq_common::settings::SettingSpec;
-use laboneq_compiler_py::capnp_artifacts::ArtifactSerializerContext;
-use laboneq_compiler_py::compiler_backend::{
+use laboneq_compiler::capnp_artifacts::ArtifactSerializerContext;
+use laboneq_compiler::compiler_backend::{
     CombinedOutput, CompilerArtifact, CompilerBackend, Error as CompilerError, ExperimentView,
     FeedbackCalculator, PrngSequence, ProcessedExperiment, SignalDelays,
 };
-use laboneq_compiler_py::compiler_backend::{CompilerBackendResult, PreprocessOutput};
-use laboneq_dsl::types::{ExternalParameterUid, HandleUid, SignalUid};
+use laboneq_compiler::compiler_backend::{CompilerBackendResult, PreprocessOutput};
+use laboneq_dsl::types::{HandleUid, SignalUid};
 use laboneq_error::{LabOneQError, laboneq_error};
 use laboneq_ir::{ExperimentIr, ParameterLookup};
-use laboneq_py_utils::py_object_store::PyObjectStore;
 
 use crate::BACKEND_NAME;
 use crate::linker::QccsLinker;
@@ -65,7 +64,7 @@ impl CompilerBackend for QccsBackend {
     }
 
     fn prng_sequence(&self, seed: u32, range: u32) -> CompilerBackendResult<Box<dyn PrngSequence>> {
-        let generator = crate::prng::PrngGeneratorQccs::new(seed, 0, range - 1)
+        let generator = crate::prng::PrngGeneratorQccs::new(seed.into(), 0, i64::from(range) - 1)
             .map_err(|e| laboneq_error!("{e}"))?;
         Ok(Box::new(generator))
     }
@@ -83,7 +82,6 @@ impl CompilerBackend for QccsBackend {
         experiment: &ExperimentIr,
         _program_key: &(),
         compiler_settings: &CompilerSettings,
-        external_parameters: &PyObjectStore<ExternalParameterUid>,
         backend_data: &Self::Output,
     ) -> CompilerBackendResult<Self::CodeGenArtifact> {
         let additional_signals = backend_data.signals().map(|s| SignalChannelProperties {
@@ -93,6 +91,7 @@ impl CompilerBackend for QccsBackend {
             channels: s.channels.iter().map(|c| *c as u8).collect(),
             routed_output_channel_map: backend_data.routed_output_channel_map().clone(),
             ppc_channel: s.ppc_channel,
+            has_operations: s.has_operations,
         });
         let devices = backend_data
             .device_kinds()
@@ -121,15 +120,8 @@ impl CompilerBackend for QccsBackend {
         let id_store = experiment.id_store;
 
         let out = Python::attach(|py| -> Result<Py<PyAny>, LabOneQError> {
-            let artifacts = generate_code_py(
-                py,
-                experiment,
-                &setup_desc,
-                compiler_settings,
-                external_parameters,
-            )?;
-            let artifacts_py = artifacts_to_py(py, artifacts, id_store, external_parameters)?;
-            Ok(artifacts_py.into())
+            let artifacts = generate_code_py(py, experiment, &setup_desc, compiler_settings)?;
+            Ok(artifacts_to_py(py, artifacts, id_store)?.unbind())
         })?;
         Ok(CodeGenArtifactQccs { inner: out })
     }
@@ -195,12 +187,12 @@ impl CompilerBackend for QccsBackend {
         combined: Self::CombinedOutput,
         _hqcs_program: (),
     ) -> CompilerBackendResult<
-        laboneq_compiler_py::compiler_backend::CompilationOutput<Self::CompilerArtifact>,
+        laboneq_compiler::compiler_backend::CompilationOutput<Self::CompilerArtifact>,
     > {
         Python::attach(|py| {
             let artifacts = output_module(py)?
                 .call_method1(intern!(py, "produce_output"), (combined.0.bind(py),))?;
-            Ok(laboneq_compiler_py::compiler_backend::CompilationOutput {
+            Ok(laboneq_compiler::compiler_backend::CompilationOutput {
                 artifacts: CompilationArtifactsQccs {
                     artifacts: artifacts.into(),
                 },

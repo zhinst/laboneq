@@ -4,7 +4,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::{intern, prelude::*, types::PyDict, types::PyModule};
 
-use laboneq_compiler_py::compiler_backend::Error;
+use laboneq_compiler::compiler_backend::Error;
 
 use crate::qccs_feedback_calculator::feedback_calculator::{FeedbackDevice, FeedbackModel};
 

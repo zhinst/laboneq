@@ -39,7 +39,6 @@ from laboneq.serializers.implementations._models._calibration import (
 )
 
 from ._common import collect_models, make_laboneq_converter, register_models
-from ._compiled_experiment import register_compiler_artifact_plugin
 
 
 class AWGSignalTypeModel(Enum):
@@ -289,12 +288,3 @@ def deserialize_artifacts_qccs(data: dict[str, Any]) -> ArtifactsCodegen:
     for key in _MODELED_FIELDS:
         setattr(artifacts, key, getattr(modeled, key))
     return artifacts
-
-
-# Register ArtifactsCodegen as a CompilerArtifact plugin
-register_compiler_artifact_plugin(
-    "QCCS",
-    ArtifactsCodegen,
-    serialize_artifacts_qccs,
-    deserialize_artifacts_qccs,
-)

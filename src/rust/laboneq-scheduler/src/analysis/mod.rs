@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod liveness;
-mod validate_ir;
+mod updated_pulses;
+mod validate_tree;
 
 pub use liveness::check_liveness;
-pub(crate) use validate_ir::validate_ir;
+pub use updated_pulses::collect_updated_pulses;
+pub(crate) use validate_tree::validate_tree;

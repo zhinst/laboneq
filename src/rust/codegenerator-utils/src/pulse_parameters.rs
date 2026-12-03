@@ -5,17 +5,17 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
-use laboneq_dsl::operation::ExternalOrValue;
+use laboneq_dsl::operation::OpaqueOrValue;
 use laboneq_dsl::types::{PulseParameterUid, ValueOrParameter};
 
 pub type PulseParametersId = u64;
 
-pub fn hash_pulse_parameter_value(value: &ExternalOrValue) -> u64 {
+pub fn hash_pulse_parameter_value(value: &OpaqueOrValue) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     discriminant(value).hash(&mut hasher);
     match value {
-        ExternalOrValue::ExternalParameter(v) => v.hash(&mut hasher),
-        ExternalOrValue::ValueOrParameter(c) => match c {
+        OpaqueOrValue::Opaque(v) => v.hash(&mut hasher),
+        OpaqueOrValue::ValueOrParameter(c) => match c {
             ValueOrParameter::Value(v) => {
                 v.hash(&mut hasher);
             }
@@ -29,14 +29,14 @@ pub fn hash_pulse_parameter_value(value: &ExternalOrValue) -> u64 {
                 uid.hash(&mut hasher);
             }
         },
-        ExternalOrValue::Bool(value) => value.hash(&mut hasher),
-        ExternalOrValue::None => {}
+        OpaqueOrValue::Bool(value) => value.hash(&mut hasher),
+        OpaqueOrValue::None => {}
     }
     hasher.finish()
 }
 
 pub fn hash_hashmap_with_pulse_parameter_values(
-    map: &HashMap<PulseParameterUid, ExternalOrValue>,
+    map: &HashMap<PulseParameterUid, OpaqueOrValue>,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
@@ -54,9 +54,9 @@ pub fn hash_hashmap_with_pulse_parameter_values(
 
 pub struct PulseParameters {
     pub id: PulseParametersId,
-    pub pulse_parameters: HashMap<PulseParameterUid, ExternalOrValue>,
-    pub play_parameters: HashMap<PulseParameterUid, ExternalOrValue>,
-    pub parameters: HashMap<PulseParameterUid, ExternalOrValue>,
+    pub pulse_parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
+    pub play_parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
+    pub parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
 }
 
 /// Deduplicated for `PulseParameters` instances.
@@ -77,8 +77,8 @@ impl PulseParameterDeduplicator {
 
     pub fn intern(
         &mut self,
-        pulse_parameters: &HashMap<PulseParameterUid, ExternalOrValue>,
-        play_parameters: &HashMap<PulseParameterUid, ExternalOrValue>,
+        pulse_parameters: &HashMap<PulseParameterUid, OpaqueOrValue>,
+        play_parameters: &HashMap<PulseParameterUid, OpaqueOrValue>,
     ) -> PulseParametersId {
         // Merge pulse_parameters and play_parameters, where play_parameters override pulse_parameters
         let mut merged = pulse_parameters.clone();

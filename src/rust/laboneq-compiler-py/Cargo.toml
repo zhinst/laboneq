@@ -17,30 +17,11 @@ name = "laboneq_compiler_py"
 crate-type = ["lib"]
 
 [dependencies]
-pyo3 = { workspace = true, features = ["anyhow"] }
-num-complex = { workspace = true }
-anyhow = { workspace = true }
-thiserror = { workspace = true }
-serde_json = { workspace = true }
-num-integer = { workspace = true }
-capnp = { workspace = true }
-indexmap = { workspace = true }
-tracing = { workspace = true }
-rustc-hash = { workspace = true }
+pyo3 = { workspace = true }
 
-laboneq-capnp = { workspace = true }
 laboneq-common = { workspace = true }
-laboneq-dsl = { workspace = true }
-laboneq-scheduler = { workspace = true }
-numeric-array = { workspace = true, features = ["pyo3"] }
-laboneq-units = { workspace = true }
-laboneq-log = { workspace = true }
-laboneq-ir = { workspace = true }
-laboneq-py-utils = { workspace = true }
-laboneq-opentelemetry-python = { workspace = true }
-laboneq-tracing = { workspace = true }
+laboneq-compiler = { workspace = true }
 laboneq-error = { workspace = true, features = ["pyo3"] }
-
-[dev-dependencies]
-approx = { workspace = true }
-laboneq-common = { workspace = true, features = ["test_utils"] }
+laboneq-opentelemetry-python = { workspace = true }
+laboneq-py-utils = { workspace = true }
+laboneq-tracing = { workspace = true }

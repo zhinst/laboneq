@@ -251,6 +251,10 @@ class OrjsonSerializer:
         """A `default` orjson handler for SklearnBaseEstimator."""
         return {k: v for k, v in obj.__dict__.items() if k.endswith("_")}
 
+    def _default_quantum_parameters(self, obj: QuantumParameters) -> object:
+        """A `default` orjson handler for QuantumParameters."""
+        return to_dict(obj)
+
     def dumps(self, obj) -> bytes:
         """Call orjson.dumps with the appropriate settings.
 
@@ -481,8 +485,15 @@ def _register_pil() -> None:
 from laboneq.dsl.experiment.experiment import Experiment
 from laboneq.core.types.compiled_experiment import CompiledExperiment
 from laboneq.dsl.device.device_setup import DeviceSetup
-from laboneq.dsl.quantum import QPU, QuantumParameters, QuantumElement, Transmon
+from laboneq.dsl.quantum import (
+    QPU,
+    QuantumParameters,
+    QuantumElement,
+    TopologyEdgeKey,
+    Transmon,
+)
 from laboneq.dsl.result.results import Results
+from laboneq.serializers.core import to_dict
 from laboneq.serializers.implementations.quantum_element import (
     QuantumParametersContainer,
     QuantumParametersDict,
@@ -490,6 +501,10 @@ from laboneq.serializers.implementations.quantum_element import (
     QuantumElementDict,
 )
 from laboneq.workflow import TaskOptions, WorkflowOptions
+
+OrjsonSerializer.register_default(
+    QuantumParameters, OrjsonSerializer._default_quantum_parameters
+)
 
 
 @serialize.register(CompiledExperiment)
@@ -569,6 +584,16 @@ def serialize_tuple(obj: tuple, opener: SerializeOpener) -> None:
             )
 
 
+def _topology_edge_key_to_str(obj: dict) -> dict:
+    """Recursively convert `TopologyEdgeKey` keys to `str`."""
+    return {
+        str(k) if isinstance(k, TopologyEdgeKey) else k: (
+            _topology_edge_key_to_str(v) if isinstance(v, dict) else v
+        )
+        for k, v in obj.items()
+    }
+
+
 @serialize.register
 def serialize_dict(obj: dict, opener: SerializeOpener) -> None:
     """Serialize dicts."""
@@ -577,6 +602,7 @@ def serialize_dict(obj: dict, opener: SerializeOpener) -> None:
     elif obj and QuantumElementDict.supports(obj):
         serialize_laboneq_object(QuantumElementDict(obj), opener)
     else:
+        obj = _topology_edge_key_to_str(obj)
         if _ORJSON_SERIALIZER.supported_object(obj):
             _ORJSON_SERIALIZER.serialize(obj, opener)
         else:
@@ -584,7 +610,8 @@ def serialize_dict(obj: dict, opener: SerializeOpener) -> None:
             if non_string_keys:
                 raise SerializationNotSupportedError(
                     f"Type {type(obj)!r} has the following non-string keys: {non_string_keys!r}."
-                    f" Only dictionaries with str keys are supported by the folder store serializer."
+                    f" Only dictionaries with str or TopologyEdgeKey keys are supported"
+                    f" by the folder store serializer."
                     f" [name: {opener.name()}]."
                 )
             unsupported = ", ".join(

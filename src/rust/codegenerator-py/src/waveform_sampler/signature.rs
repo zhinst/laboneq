@@ -94,12 +94,9 @@ fn create_pulse_description(
         phase: pulse.phase,
         channel: pulse.channel,
         markers: create_marker_description(py, &pulse.markers, sampler),
-        pulse_parameters: pulse.id_pulse_params.map(|uid| {
-            sampler
-                .pulse_parameters_to_py(py, uid)
-                .expect("Internal error: Failed to resolve pulse parameters.")
-                .unbind()
-        }),
+        pulse_parameters: pulse
+            .id_pulse_params
+            .map(|uid| sampler.pulse_parameters_py(py, uid)),
     }
     .into()
 }

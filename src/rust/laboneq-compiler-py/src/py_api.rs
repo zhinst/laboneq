@@ -9,11 +9,11 @@
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use laboneq_compiler::CompilationError;
+use laboneq_compiler::compiler_backend::CompilerBackend;
 use laboneq_opentelemetry_python::attach_otel_context;
 use laboneq_tracing::{tracing_is_enabled, with_tracing};
 
-use crate::compiler;
-use crate::compiler_backend::CompilerBackend;
 use crate::py_helpers;
 
 /// Compile an experiment from Cap'n Proto bytes plus device/signal configuration.
@@ -34,6 +34,13 @@ pub fn compile_experiment<B: CompilerBackend>(
     let compiler_settings =
         py_helpers::compiler_settings_from_py_dict(backend.settings(), compiler_settings.as_ref())?;
 
-    with_tracing(|| compiler::compile_experiment(capnp_data, packed, compiler_settings, backend))
-        .map_err(PyErr::from)
+    with_tracing(|| {
+        laboneq_compiler::compile_experiment(capnp_data, packed, compiler_settings, backend)
+    })
+    .map_err(compilation_error_to_py)
+}
+
+fn compilation_error_to_py(error: CompilationError) -> PyErr {
+    let (error, resolve_ids) = error.into_error();
+    error.to_pyerr(resolve_ids)
 }

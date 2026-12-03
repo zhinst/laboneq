@@ -13,8 +13,10 @@ import importlib.util
 import inspect
 import logging
 import uuid as _uuid_mod
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from laboneq._backend_plugin import resolve_backend
 from laboneq.controller.api.async_local_controller import AsyncLocalController
 from laboneq.controller.api.commons import SubmissionHandle
 from laboneq.controller.callback_channel import CallbackChannel
@@ -189,9 +191,11 @@ _CREATE_TOKEN: Any = object()
 class ControllerContainer:
     """Manages the controller of the remote service and queues its clients' experiments.
 
-    Experiments submitted under one client id run in submission order, and the
-    queues of different client ids take turns. Experiments without a client id
-    share one queue.
+    Experiments submitted under one client id run one after another in
+    submission order, and the queues of different client ids take turns.
+    Experiments of different client ids run at the same time, up to the
+    `max_concurrent_experiments` passed to :meth:`create`. Experiments without a
+    client id share one queue.
 
     Construct via :meth:`create` — the classmethod performs the hardware
     connection and returns a ready-to-use container.  Direct instantiation
@@ -226,6 +230,7 @@ class ControllerContainer:
         reset_devices: bool = False,
         instrument_topology: InstrumentTopology | None = None,
         channel_absence_timeout_s: float = CALLBACK_CHANNEL_ABSENCE_TIMEOUT_S,
+        max_concurrent_experiments: int = 1,
     ) -> ControllerContainer:
         """Connect to hardware and return a ready-to-use container.
 
@@ -259,6 +264,10 @@ class ControllerContainer:
                 from when *device_setup* is not given.
             channel_absence_timeout_s: Fail a run whose client callback
                 channel stays detached longer than this many seconds.
+            max_concurrent_experiments: How many experiments run at the same
+                time, each over its own connection to the instruments. Above 1,
+                the callbacks in *neartime_callbacks* can run for several
+                experiments at once, as `laboneq.controller.service` describes.
 
         Raises:
             ValueError: Invalid combination of *device_setup*, *dataserver*,
@@ -294,6 +303,7 @@ class ControllerContainer:
             disable_runtime_checks=True,
             timeout=None,
             instrument_topology=instrument_topology,
+            max_concurrent_experiments=max_concurrent_experiments,
         )
         not_ready_reason = await controller.get_not_ready_reason()
         if not_ready_reason is None:
@@ -317,7 +327,16 @@ class ControllerContainer:
         """Disconnect from the instruments.
 
         Drops the queued experiments. Waits up to `timeout_s` seconds, or without
-        limit if None, for a running experiment to end, and stops it if it has not.
+        limit if None, for the running experiments to end, and stops those that
+        have not. Waits for each running synchronous near-time callback to
+        return, regardless of `timeout_s`. If cancelled, stops the running
+        experiments at once, waits for the shutdown despite further
+        cancellations, and re-raises the cancellation. Waits up to `timeout_s`
+        seconds after the first cancellation, or without limit if None. If the
+        shutdown has not completed by then, logs a warning and leaves it
+        running in the background. Cancelling the background shutdown, as
+        `asyncio.run` does once its coroutine has ended, can leave the
+        instruments connected.
         """
         await self._controller.aclose(timeout_s)
 
@@ -335,6 +354,7 @@ class ControllerContainer:
         disable_runtime_checks: bool,
         timeout: float | None,
         instrument_topology: InstrumentTopology | None = None,
+        max_concurrent_experiments: int = 1,
     ) -> AsyncLocalController:
         """Default factory: convert the device setup and connect to hardware."""
         return await AsyncLocalController.create(
@@ -346,6 +366,7 @@ class ControllerContainer:
             disable_runtime_checks=disable_runtime_checks,
             timeout_s=timeout,
             instrument_topology=instrument_topology,
+            max_concurrent_experiments=max_concurrent_experiments,
         )
 
     # ------------------------------------------------------------------
@@ -356,6 +377,11 @@ class ControllerContainer:
     def device_setup(self) -> DeviceSetup:
         """Return the server's device setup."""
         return self._device_setup
+
+    @cached_property
+    def backend(self) -> str:
+        """The name of the backend that runs the server's device setup."""
+        return resolve_backend(self._device_setup)
 
     async def get_not_ready_reason(self) -> str | None:
         """Return why the hardware cannot run experiments now, or None if it can."""
@@ -405,7 +431,7 @@ class ControllerContainer:
 
         Args:
             experiment_id: Client-supplied UUID for this experiment.
-            scheduled_experiment: The compiled experiment.
+            scheduled_experiment: The experiment to run.
             coprocessor_payload_overrides: Payloads keyed by
                 the coprocessor label declared in the experiment.
             client_id: Id of the submitting client, or None if it sends none.
@@ -433,7 +459,7 @@ class ControllerContainer:
                     results_url=f"/v1/experiments/{uuid_str}/results",
                     absence_timeout_s=self._channel_absence_timeout_s,
                 )
-        await self._controller.submit_experiment(
+        await self._controller.submit_scheduled_experiment(
             scheduled_experiment,
             queue_id=client_id,
             handle=SubmissionHandle(id=experiment_id),
@@ -469,6 +495,24 @@ class ControllerContainer:
         )
 
     async def cancel_experiment(self, experiment_id: int) -> None:
-        """Drop a queued experiment, wait for a running one, or release a completed one."""
-        await self._controller.close_submission(SubmissionHandle(id=experiment_id))
+        """Drop a queued experiment or stop a running one, and return once it has ended.
+
+        Either ends with an execution error. Leave an experiment that has ended
+        as it is. Keep the experiment and its results.
+
+        Raises:
+            LabOneQControllerException: Unknown experiment id.
+        """
+        await self._controller.cancel_experiment(SubmissionHandle(id=experiment_id))
         logger.info("Cancelled experiment %s", experiment_id)
+
+    async def close_experiment(self, experiment_id: int) -> None:
+        """Cancel the experiment like `cancel_experiment`, and release it at once.
+
+        A running experiment goes on stopping in the background.
+
+        Raises:
+            LabOneQControllerException: Unknown experiment id.
+        """
+        await self._controller.close_submission(SubmissionHandle(id=experiment_id))
+        logger.info("Closed experiment %s", experiment_id)

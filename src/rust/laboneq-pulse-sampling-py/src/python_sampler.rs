@@ -10,12 +10,11 @@ use pyo3::types::{PyComplex, PyDict, PyList, PySlice};
 
 use codegenerator_utils::pulse_sampling::PulseSpec;
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_dsl::types::ExternalParameterUid;
 use laboneq_error::{LabOneQError, bail};
 use laboneq_pulse_sampling::external::{EnvelopeFn, ExternalRequest, ExternalSampler};
 use laboneq_pulse_sampling::{Samples, SamplesRef};
+use laboneq_py_utils::opaque_value_cache::OpaqueValueCache;
 use laboneq_py_utils::py_export;
-use laboneq_py_utils::py_object_store::PyObjectStore;
 
 /// Evaluates functional pulse envelopes using `laboneq.dsl.experiment.pulse_library.pulse_sampler`,
 /// looking up their pulse library registration by name.
@@ -23,18 +22,11 @@ use laboneq_py_utils::py_object_store::PyObjectStore;
 /// Holds the GIL once per batch of requests.
 pub struct PythonSampler<'a> {
     id_store: &'a NamedIdStore,
-    external_parameters: &'a PyObjectStore<ExternalParameterUid>,
 }
 
 impl<'a> PythonSampler<'a> {
-    pub fn new(
-        id_store: &'a NamedIdStore,
-        external_parameters: &'a PyObjectStore<ExternalParameterUid>,
-    ) -> Self {
-        PythonSampler {
-            id_store,
-            external_parameters,
-        }
+    pub fn new(id_store: &'a NamedIdStore) -> Self {
+        PythonSampler { id_store }
     }
 }
 
@@ -50,8 +42,16 @@ impl<'p> ExternalSampler<PulseSpec<'p>> for PythonSampler<'_> {
                 .import(intern!(py, "laboneq.dsl.experiment.pulse_library"))?
                 .getattr(intern!(py, "pulse_sampler"))?;
             let numpy = py.import(intern!(py, "numpy"))?;
+            let mut opaque_values = OpaqueValueCache::default();
             for request in requests {
-                let samples = self.envelope(py, &pulse_sampler, &numpy, request, sampling_rate)?;
+                let samples = self.envelope(
+                    py,
+                    &pulse_sampler,
+                    &numpy,
+                    &mut opaque_values,
+                    request,
+                    sampling_rate,
+                )?;
                 let envelope = as_envelope(&samples);
                 if envelope.len() < request.slice.len() {
                     let name = match request.shape.pulse.pulse_id {
@@ -78,6 +78,7 @@ impl PythonSampler<'_> {
         py: Python<'py>,
         pulse_sampler: &Bound<'py, PyAny>,
         numpy: &Bound<'py, PyModule>,
+        opaque_values: &mut OpaqueValueCache,
         request: &ExternalRequest<'_, PulseSpec<'_>>,
         sampling_rate: f64,
     ) -> Result<PythonEnvelope<'py>, LabOneQError> {
@@ -87,7 +88,7 @@ impl PythonSampler<'_> {
                 py,
                 parameters,
                 self.id_store,
-                self.external_parameters,
+                opaque_values,
             )?
             .into_bound(py),
             None => PyDict::new(py),

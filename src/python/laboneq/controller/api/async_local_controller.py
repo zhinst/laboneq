@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 from laboneq.controller.api.async_controller_api import AsyncControllerAPI
 from laboneq.controller.constants import DEFAULT_TIMEOUT_S, READY_TIMEOUT_S
-from laboneq.controller.controller_core import ControllerCore
 from laboneq.controller.experiment_dispatcher import ExperimentDispatcher
 
 if TYPE_CHECKING:
@@ -17,6 +16,7 @@ if TYPE_CHECKING:
     from laboneq.controller.api.commons import SubmissionHandle
     from laboneq.controller.callback_channel import CallbackChannel
     from laboneq.controller.controller_core import SubmissionStatus
+    from laboneq.core.types.compiled_experiment import CompiledExperiment
     from laboneq.data.instrument_topology import InstrumentTopology
     from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
@@ -39,6 +39,7 @@ class AsyncLocalController(AsyncControllerAPI):
         disable_runtime_checks: bool = True,
         timeout_s: float | None = None,
         instrument_topology: InstrumentTopology | None = None,
+        max_concurrent_experiments: int = 1,
     ) -> AsyncLocalController:
         """Create an instance of the AsyncLocalController and connect it.
 
@@ -47,17 +48,26 @@ class AsyncLocalController(AsyncControllerAPI):
         background when it needs the instruments, at most every
         `ControllerCore._RECONNECT_HOLDOFF_S` seconds. With `reset_devices`, the
         first successful connect resets the instruments, and no later one does.
+
+        Runs experiments of different queues at the same time, up to
+        `max_concurrent_experiments`, each over its own connection to the
+        instruments. Raises `LabOneQControllerException` if
+        `max_concurrent_experiments` is above 1 and the instruments run one
+        experiment at a time. Above 1, the callbacks in `neartime_callbacks` can
+        run for several experiments at once, as `laboneq.controller.service`
+        describes.
         """
         if neartime_callbacks is None:
             neartime_callbacks = {}
-        controller = ControllerCore(
+        dispatcher = ExperimentDispatcher.create(
             device_setup=device_setup,
             ignore_version_mismatch=ignore_version_mismatch,
             neartime_callbacks=neartime_callbacks,
+            max_concurrent_experiments=max_concurrent_experiments,
         )
         local_controller = AsyncLocalController(
             device_setup=device_setup,
-            dispatcher=ExperimentDispatcher(controller, device_setup),
+            dispatcher=dispatcher,
             instrument_topology=instrument_topology,
             do_emulation=do_emulation,
         )
@@ -106,9 +116,18 @@ class AsyncLocalController(AsyncControllerAPI):
         """Shut down the controller and release all resources.
 
         Drops the queued experiments. Waits up to `timeout_s` seconds, or without
-        limit if None, for a running experiment to end, and stops it if it has
-        not. The interfaces do not declare `timeout_s`, which matters only to a
-        caller that bounds its shutdown, such as the controller service.
+        limit if None, for the running experiments to end, and stops those that
+        have not. Waits for each running synchronous near-time callback to
+        return, regardless of `timeout_s`. If cancelled, stops the running
+        experiments at once, waits for the shutdown despite further
+        cancellations, and re-raises the cancellation. Waits up to `timeout_s`
+        seconds after the first cancellation, or without limit if None. If the
+        shutdown has not completed by then, logs a warning and leaves it
+        running in the background. Cancelling the background shutdown, as
+        `asyncio.run` does once its coroutine has ended, can leave the
+        instruments connected. The interfaces do not declare `timeout_s`, which
+        matters only to a caller that bounds its shutdown, such as the
+        controller service.
         """
         await self._dispatcher.aclose(timeout_s)
 
@@ -149,22 +168,38 @@ class AsyncLocalController(AsyncControllerAPI):
 
     async def submit_experiment(
         self,
+        compiled_experiment: CompiledExperiment,
+        handle: SubmissionHandle | None = None,
+    ) -> SubmissionHandle:
+        return await self.submit_scheduled_experiment(
+            compiled_experiment.scheduled_experiment,
+            handle=handle,
+            coprocessor_payload_overrides=compiled_experiment.coprocessor_payload_overrides,
+        )
+
+    async def submit_scheduled_experiment(
+        self,
         scheduled_experiment: ScheduledExperiment,
         handle: SubmissionHandle | None = None,
         callback_channel: CallbackChannel | None = None,
         coprocessor_payload_overrides: dict[str, bytes] | None = None,
         queue_id: Hashable = None,
     ) -> SubmissionHandle:
-        """Submit an experiment for execution and return a handle.
+        """Submit a `ScheduledExperiment` for execution and return a handle.
 
         The experiment waits in the queue `queue_id`. Each queue runs its
-        experiments in submission order, and the queues take turns. The
-        interfaces do not declare `queue_id` or `callback_channel`, which matter
-        only to a caller that runs the experiments of several remote clients, such
-        as the controller service.
+        experiments in submission order, and the queues take turns.
+
+        Near-time callbacks not registered on the controller are dispatched
+        through *callback_channel*.
 
         Raises:
             HardwareNotReadyError: The hardware cannot run experiments now.
+            UnknownCallbackError: The experiment calls an unregistered callback
+                and *callback_channel* is None.
+            InvalidCallbackArgumentsError: A callback dispatched through
+                *callback_channel* is called with arguments that are not
+                JSON-serializable.
         """
         return await self._dispatcher.submit_experiment(
             scheduled_experiment,

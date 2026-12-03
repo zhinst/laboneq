@@ -12,14 +12,16 @@ use crate::error::{Error, Result};
 
 /// Information about chunking of experiment.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChunkingInfo {
+pub struct ChunkingInfo<'a> {
     /// Current chunking index (0-based).
     pub index: usize,
     /// Total number of chunks.
     pub count: NonZeroU32,
+    /// The parameters of the chunked sweeps.
+    pub parameters: &'a [ChunkedParameter],
 }
 
-impl ChunkingInfo {
+impl ChunkingInfo<'_> {
     fn current_chunk_range(&self, total_iterations: NonZeroU32) -> std::ops::Range<usize> {
         let chunk_size = total_iterations.get() / self.count;
         let start = self.index * chunk_size as usize;
@@ -28,57 +30,70 @@ impl ChunkingInfo {
     }
 }
 
-/// Restricts the experiment's sweep parameters to the current chunk.
-///
-/// TODO: In future consider chunking the sweep itself directly, instead of
-/// working around it like this. Will perhaps need a refactor.
-pub(crate) fn slice_chunked_parameters(
-    ir: &ExperimentNode,
-    parameters: &mut HashMap<ParameterUid, SweepParameter>,
-    chunking_info: &ChunkingInfo,
-) -> Result<()> {
-    let mut chunk_bound_parameters = HashSet::new();
-    chunk_experiment_impl(ir, parameters, chunking_info, &mut chunk_bound_parameters)?;
-    Ok(())
+/// A parameter of a chunked sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkedParameter {
+    pub uid: ParameterUid,
+    /// The iteration count of the sweep, before chunking.
+    pub sweep_len: NonZeroU32,
 }
 
-fn chunk_experiment_impl(
-    ir: &ExperimentNode,
-    parameters: &mut HashMap<ParameterUid, SweepParameter>,
-    chunking_info: &ChunkingInfo,
-    chunk_bound_parameters: &mut HashSet<ParameterUid>,
+/// Returns the parameters of the chunked sweeps below `root`.
+///
+/// Fails when a parameter is used in more than one sweep.
+pub fn collect_chunked_parameters(root: &ExperimentNode) -> Result<Vec<ChunkedParameter>> {
+    let mut chunked = Vec::new();
+    collect_chunked_parameters_impl(root, &mut chunked, &mut HashSet::new())?;
+    Ok(chunked)
+}
+
+fn collect_chunked_parameters_impl(
+    node: &ExperimentNode,
+    chunked: &mut Vec<ChunkedParameter>,
+    sweep_bound_parameters: &mut HashSet<ParameterUid>,
 ) -> Result<()> {
-    if let Operation::Sweep(obj) = &ir.kind {
+    if let Operation::Sweep(obj) = &node.kind {
         for param in obj.parameters.iter() {
             // TODO: Currently parameters used in a chunked sweep cannot be used in any other sweeps
-            if chunk_bound_parameters.contains(param) {
+            if !sweep_bound_parameters.insert(*param) {
                 let msg = format!(
                     "Parameters used in a chunked sweep cannot be used in multiple sweeps: '{}'",
                     param.0
                 );
                 return Err(Error::new(msg));
             }
-            chunk_bound_parameters.insert(*param);
         }
-
         if obj.is_chunked() {
-            for param in obj.parameters.iter() {
-                let old_param = parameters.get(param).unwrap();
-                let new_param = old_param.slice(chunking_info.current_chunk_range(obj.count));
-                parameters.insert(*param, new_param);
-                chunk_bound_parameters.insert(*param);
-            }
+            chunked.extend(obj.parameters.iter().map(|param| ChunkedParameter {
+                uid: *param,
+                sweep_len: obj.count,
+            }));
         }
     }
-    for child in ir.children.iter() {
-        chunk_experiment_impl(child, parameters, chunking_info, chunk_bound_parameters)?;
+    for child in node.children.iter() {
+        collect_chunked_parameters_impl(child, chunked, sweep_bound_parameters)?;
     }
     Ok(())
 }
 
+/// Restricts the chunked sweep parameters to the current chunk.
+///
+/// TODO: In future consider chunking the sweep itself directly, instead of
+/// working around it like this. Will perhaps need a refactor.
+pub(crate) fn slice_chunked_parameters(
+    parameters: &mut HashMap<ParameterUid, SweepParameter>,
+    chunking_info: &ChunkingInfo,
+) {
+    for chunked in chunking_info.parameters {
+        let old_param = parameters.get(&chunked.uid).unwrap();
+        let new_param = old_param.slice(chunking_info.current_chunk_range(chunked.sweep_len));
+        parameters.insert(chunked.uid, new_param);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ChunkingInfo, slice_chunked_parameters};
+    use super::{ChunkingInfo, collect_chunked_parameters, slice_chunked_parameters};
     use laboneq_common::named_id::NamedId;
     use laboneq_dsl::node_structure;
     use laboneq_dsl::operation::Operation;
@@ -103,15 +118,15 @@ mod tests {
         let root = node_structure!(Operation::Root, [(Operation::Sweep(chunked_sweep), [])]);
 
         let mut parameters = HashMap::from_iter([(parameter0.uid, parameter0.clone())]);
+        let chunked = collect_chunked_parameters(&root).unwrap();
         slice_chunked_parameters(
-            &root,
             &mut parameters,
             &ChunkingInfo {
                 index: 0,
                 count: 3.try_into().unwrap(),
+                parameters: &chunked,
             },
-        )
-        .unwrap();
+        );
 
         // Test that the new parameter has the expected values
         assert_eq!(parameters.len(), 1);
@@ -119,7 +134,7 @@ mod tests {
             parameters[&parameter0.uid].values,
             NumericArray::Integer64(vec![0, 1, 2, 3]).into()
         );
-        // The sliced length is what lowering uses as the loop's iteration count.
+        // The sliced length is what building the tree uses as the loop's iteration count.
         assert_eq!(parameters[&parameter0.uid].len(), 4);
 
         // The experiment tree is left untouched; only the parameters are sliced.
@@ -156,15 +171,15 @@ mod tests {
 
         let mut parameters = HashMap::from_iter([(parameter0.uid, parameter0.clone())]);
 
+        let chunked = collect_chunked_parameters(&root).unwrap();
         slice_chunked_parameters(
-            &root,
             &mut parameters,
             &ChunkingInfo {
                 index: 2,
                 count: 3.try_into().unwrap(),
+                parameters: &chunked,
             },
-        )
-        .unwrap();
+        );
 
         // Test that the new parameter has the expected values
         assert_eq!(parameters.len(), 1);
@@ -172,7 +187,7 @@ mod tests {
             parameters[&parameter0.uid].values,
             NumericArray::Integer64(vec![8, 9, 10, 11]).into()
         );
-        // The sliced length is what lowering uses as the loop's iteration count.
+        // The sliced length is what building the tree uses as the loop's iteration count.
         assert_eq!(parameters[&parameter0.uid].len(), 4);
 
         // The experiment tree is left untouched; only the parameters are sliced.

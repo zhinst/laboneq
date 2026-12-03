@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     from laboneq.controller.versioning import SetupCaps
     from laboneq.data.nt_step_key import NtStepKey
     from laboneq.data.scheduled_experiment import ScheduledExperiment
-    from laboneq.data.setup_descriptions import SetupDescription
     from laboneq.dsl.device.device_setup import DeviceSetup
 
 
@@ -90,10 +89,6 @@ class QCCSControllerBackend(ControllerBackend):
         return self._devices.device_setup_fingerprint
 
     @property
-    def setup_description(self) -> SetupDescription | None:
-        return None
-
-    @property
     def not_ready_reason(self) -> str | None:
         return None
 
@@ -122,9 +117,6 @@ class QCCSControllerBackend(ControllerBackend):
     async def disconnect(self):
         await self._devices.disconnect()
         self._last_connect_check_ts = None
-
-    async def ensure_setup_description(self):
-        return
 
     async def disable_outputs(
         self,

@@ -601,6 +601,10 @@ class Session:
                 If the session is not connected.
             LabOneQControllerException:
                 If errors are reported by the controller while executing the experiment.
+            KeyboardInterrupt:
+                On Ctrl-C, after stopping the experiment. `results` then holds
+                the results of the near-time steps that ran, and the execution
+                error that stopping the experiment recorded.
 
         !!! version-changed "Changed in version 2.55.0"
             The deprecated `.compiled_experiment` attribute was removed from `Results`. The
@@ -634,14 +638,20 @@ class Session:
 
         raw_results = Results()
         try:
-            handle = controller.submit_experiment(
-                self.compiled_experiment.scheduled_experiment,
-                coprocessor_payload_overrides=self.compiled_experiment.coprocessor_payload_overrides,
-            )
+            handle = controller.submit_experiment(self.compiled_experiment)
             try:
-                controller.wait_for_experiment(handle)
+                try:
+                    controller.wait_for_experiment(handle)
+                except BaseException:
+                    # The results must include the error that stopping the
+                    # experiment records. An error from cancelling would replace
+                    # the error of the wait.
+                    with suppress(Exception):
+                        controller.cancel_experiment(handle)
+                    raise
+                finally:
+                    raw_results = controller.get_experiment_results(handle)
             finally:
-                raw_results = controller.get_experiment_results(handle)
                 # An error from closing would replace the error of the run, or
                 # fail a run whose results are already read.
                 with suppress(Exception):

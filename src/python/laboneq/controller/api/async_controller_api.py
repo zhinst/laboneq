@@ -11,8 +11,8 @@ from laboneq.controller.constants import READY_TIMEOUT_S
 if TYPE_CHECKING:
     from laboneq.controller.api.commons import SubmissionHandle
     from laboneq.controller.controller_core import SubmissionStatus
+    from laboneq.core.types.compiled_experiment import CompiledExperiment
     from laboneq.data.instrument_topology import InstrumentTopology
-    from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
     from laboneq.dsl.result.results import Results
 
@@ -69,11 +69,13 @@ class AsyncControllerAPI(ABC):
     @abstractmethod
     async def submit_experiment(
         self,
-        scheduled_experiment: ScheduledExperiment,
+        compiled_experiment: CompiledExperiment,
         handle: SubmissionHandle | None = None,
-        coprocessor_payload_overrides: dict[str, bytes] | None = None,
     ) -> SubmissionHandle:
         """Submit an experiment for execution and return a handle.
+
+        The experiment runs with the coprocessor payloads attached to
+        *compiled_experiment*.
 
         The handle is returned immediately and can be used to track the submission status.
         Optional unique handle can be provided to track the submission. If not provided, a new handle is generated.
@@ -111,8 +113,17 @@ class AsyncControllerAPI(ABC):
 
     @abstractmethod
     async def cancel_experiment(self, handle: SubmissionHandle):
-        """Cancel a running experiment submission. Drop a pending submission from the queue."""
+        """Cancel an experiment submission, and return once it has ended.
+
+        Drop a queued submission, and stop a running one. Either ends with an
+        execution error. Leave a submission that has ended as it is. The handle
+        stays valid, and the results stay readable.
+        """
 
     @abstractmethod
     async def close_submission(self, handle: SubmissionHandle):
-        """Close the submission handle and release associated resources. The handle becomes invalid."""
+        """Cancel the submission like `cancel_experiment`, and release it at once.
+
+        A running submission goes on stopping in the background. The handle
+        becomes invalid.
+        """

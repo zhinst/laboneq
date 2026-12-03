@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 use laboneq_common::named_id::NamedIdStore;
 use laboneq_common::types::AuxiliaryDevice;
-use laboneq_compiler_py::compiler_backend::ExperimentView;
-use laboneq_compiler_py::compiler_backend::ParameterValues;
+use laboneq_compiler::compiler_backend::ExperimentView;
+use laboneq_compiler::compiler_backend::ParameterValues;
 use laboneq_dsl::ExperimentNode;
 use rustc_hash::FxHashMap;
 

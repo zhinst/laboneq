@@ -134,7 +134,7 @@ mod tests {
     use std::ffi::CStr;
 
     use laboneq_common::named_id::NamedIdStore;
-    use laboneq_compiler_py::capnp_setup_description::SetupDescriptionPayload;
+    use laboneq_compiler::capnp_setup_description::SetupDescriptionPayload;
     use pyo3::ffi::c_str;
     use pyo3::types::PyDict;
 

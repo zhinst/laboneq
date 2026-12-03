@@ -76,16 +76,3 @@ impl_from_named_id!(PulseParameterUid);
 impl_from_named_id!(PrngSampleUid);
 impl_from_named_id!(PhysicalChannelUid);
 impl_from_named_id!(StreamUid);
-
-/// UID of an external parameter.
-///
-/// This is used to uniquely identify external parameters in the experiment.
-/// The parameter the UID refers to is not accessed by the compiler itself.
-#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
-pub struct ExternalParameterUid(pub u64);
-
-impl From<u64> for ExternalParameterUid {
-    fn from(value: u64) -> Self {
-        ExternalParameterUid(value)
-    }
-}

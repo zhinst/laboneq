@@ -6,9 +6,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import attrs
+from typing_extensions import deprecated
 
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
-from laboneq.dsl.calibration import Calibratable, SignalCalibration
+from laboneq.dsl.calibration import SignalCalibration
+from laboneq.dsl.calibration._calibration_info import calibration_info
 from laboneq.dsl.calibration.physical_channel_calibration import (
     PhysicalChannelCalibration,
 )
@@ -40,7 +42,7 @@ def _physical_calibration_to_signal_calibration(
 
 @classformatter
 @attrs.define(repr=False, slots=False)
-class PhysicalChannel(Calibratable):
+class PhysicalChannel:
     #: Unique identifier. Typically of the form
     # ``<device uid>/<channel name>``.
     uid: str
@@ -95,6 +97,15 @@ class PhysicalChannel(Calibratable):
 
     def is_calibrated(self):
         return self.calibration is not None
+
+    @deprecated(
+        "`PhysicalChannel.create_info()` is deprecated."
+        " Use `PhysicalChannel.is_calibrated()` instead.",
+        category=FutureWarning,
+    )
+    def create_info(self) -> dict:
+        """Return the `SignalCalibration` class path and whether the channel is calibrated."""
+        return calibration_info(self.is_calibrated())
 
     def reset_calibration(self):
         self.calibration = None

@@ -259,7 +259,7 @@ class Section:
                 Defaults to the type set in the enclosing real-time loop.
                 Supported only on ZQCS.
 
-        !!! version-changed "Changed in version 27.1.0"
+        !!! version-added "Added in version 27.1.0"
             Added `acquisition_type` parameter that overrides the acquisition type
             set in the real-time loop.
         """
@@ -290,6 +290,7 @@ class Section:
         measure_pulse_amplitude: float | None = None,
         acquire_delay: float | None = None,
         reset_delay: float | None = None,
+        acquisition_type: AcquisitionType | None = None,
     ):
         """
         Execute a measurement.
@@ -317,6 +318,14 @@ class Section:
             measure_pulse_amplitude: An optional float that specifies the amplitude of the measurement pulse.
             acquire_delay: An optional float that specifies the delay between the acquisition and the measurement.
             reset_delay: An optional float that specifies the delay after the acquisition to allow for state relaxation or signal processing.
+            acquisition_type:
+                Acquisition type for this measurement.
+                Defaults to the type set in the enclosing real-time loop.
+                Supported only on ZQCS.
+
+        !!! version-added "Added in version 27.1.0"
+            Added `acquisition_type` parameter that overrides the acquisition type
+            set in the real-time loop.
         """
         if not (isinstance(acquire_signal, str)):
             raise TypeError("`acquire_signal` must be a string.")
@@ -326,6 +335,7 @@ class Section:
                 signal=acquire_signal,
                 handle=handle,
                 length=integration_length,
+                acquisition_type=acquisition_type,
             )
 
         elif isinstance(measure_signal, str):
@@ -349,6 +359,7 @@ class Section:
                 kernel=integration_kernel,
                 length=integration_length,
                 pulse_parameters=integration_kernel_parameters,
+                acquisition_type=acquisition_type,
             )
 
         if reset_delay is not None:

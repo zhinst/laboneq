@@ -12,8 +12,8 @@ use crate::ir::experiment::Handle;
 use crate::ir::{IrNode, NodeKind, PlayPulse, TriggerBitData};
 use crate::result::MarkerMode;
 
-/// Maps a channel to marker.
-fn marker_to_channel_hdawg(marker_selector: &str) -> u8 {
+/// Maps a marker to its output within an HDAWG AWG core: 0 for the even channel, 1 for the odd one.
+fn marker_to_output_hdawg(marker_selector: &str) -> u8 {
     match marker_selector {
         "marker1" => 0,
         "marker2" => 1,
@@ -55,13 +55,23 @@ impl AwgCompilationInfo {
         for marker in &play.markers {
             if signal.kind == SignalKind::IQ {
                 if self.device_kind == DeviceKind::HDAWG {
-                    let marker_channel = marker_to_channel_hdawg(&marker.marker_selector);
-                    self.check_trigger_marker_conflict(
-                        marker_channel,
-                        signal.uid,
-                        MarkerMode::Marker,
-                    )?;
-                    self.marker_modes.insert(marker_channel, MarkerMode::Marker);
+                    let output = marker_to_output_hdawg(&marker.marker_selector);
+                    let [channel] = signal
+                        .channels
+                        .iter()
+                        .copied()
+                        .filter(|ch| ch % 2 == output)
+                        .collect::<Vec<_>>()[..]
+                    else {
+                        bail!(
+                            "Expected exactly one channel for '{}' of IQ signal '{}' on HDAWG, but the signal has channels {:?}.",
+                            marker.marker_selector,
+                            signal.uid.0,
+                            signal.channels
+                        );
+                    };
+                    self.check_trigger_marker_conflict(channel, signal.uid, MarkerMode::Marker)?;
+                    self.marker_modes.insert(channel, MarkerMode::Marker);
                 } else if self.device_kind == DeviceKind::SHFSG {
                     if marker.marker_selector != "marker1" {
                         bail!("Only marker1 supported on SHFSG");

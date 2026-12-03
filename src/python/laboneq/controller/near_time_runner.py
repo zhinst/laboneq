@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from inspect import isawaitable
+from inspect import isawaitable, iscoroutinefunction
 from typing import TYPE_CHECKING, Any
 
 from laboneq.controller.callback_channel import ClientCallbackChannelLost
@@ -15,11 +16,12 @@ from laboneq.controller.toolkit_adapter import ToolkitDevices
 from laboneq.controller.utilities.exception import LabOneQControllerException
 from laboneq.controller.utilities.sweep_params_tracker import SweepParamsTracker
 from laboneq.core.exceptions import AbortExecution
+from laboneq.core.utilities.async_helpers import wait_through_cancellation
 from laboneq.data.nt_step_key import NtStepKey
 from laboneq.executor.executor import AsyncExecutorBase, LoopingMode
 
 if TYPE_CHECKING:
-    import asyncio
+    from collections.abc import Callable
 
     from laboneq.controller.callback_channel import CallbackChannel
     from laboneq.controller.controller_core import ControllerCore, ExecutionContext
@@ -127,7 +129,13 @@ class NearTimeRunner(AsyncExecutorBase):
             do_emulation=self.do_emulation,
         )
         try:
-            res_or_coro = func(runtime_context, **args)
+            if iscoroutinefunction(func):
+                res_or_coro = func(runtime_context, **args)
+            else:
+                # The event loop stays free while the callback runs, so it still
+                # handles a cancellation of the run, the experiments of the
+                # other cores and, on the controller service, other requests.
+                res_or_coro = await _run_in_thread(func, runtime_context, **args)
             if isawaitable(res_or_coro):
                 return await res_or_coro
             return res_or_coro
@@ -212,3 +220,15 @@ class NearTimeRunner(AsyncExecutorBase):
             user_set_nodes=self.user_set_nodes,
             nt_step=self.nt_step(),
         )
+
+
+async def _run_in_thread(func: Callable[..., Any], *args, **kwargs) -> Any:
+    """Runs `func` in a worker thread and returns its result.
+
+    If cancelled, waits for `func` to return, then re-raises the cancellation.
+    """
+    call = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    # A thread cannot be stopped. The run must not go on, nor another start on
+    # this core, while the callback may still drive the instruments.
+    await wait_through_cancellation(call)
+    return call.result()

@@ -3,13 +3,12 @@
 
 use anyhow::Context as _;
 use laboneq_dsl::types::{OscillatorKind, ValueOrParameter};
-use laboneq_ir::{InitialOscillatorFrequency, IrKind, ParameterLookup, TinySamples};
+use laboneq_ir::{InitialOscillatorFrequency, IrKind, ParameterLookup};
 use laboneq_units::tinysample::tiny_samples;
 
 use crate::error::{Error, Result};
 use crate::experiment_context::ExperimentContext;
-use crate::schedule_info::ScheduleInfoBuilder;
-use crate::scheduled_node::NodeChild;
+use crate::scheduled_node::{Kind, Length, NodeChild};
 use crate::{ScheduledNode, SignalInfo};
 
 /// Puts the initial oscillator frequencies of the signals first among the children of `root`.
@@ -19,7 +18,6 @@ pub(crate) fn add_initial_conditions<T: SignalInfo>(
     root: &mut ScheduledNode,
     ctx: &ExperimentContext<T>,
     nt_parameters: &dyn ParameterLookup,
-    system_grid: TinySamples,
 ) -> Result<()> {
     let mut signals: Vec<_> = ctx.signals().collect();
     signals.sort_by_key(|sig| {
@@ -29,8 +27,7 @@ pub(crate) fn add_initial_conditions<T: SignalInfo>(
             .to_string()
     });
 
-    let initial_osc_freq =
-        handle_initial_oscillator_frequency(&signals, nt_parameters, system_grid)?;
+    let initial_osc_freq = handle_initial_oscillator_frequency(&signals, nt_parameters)?;
     root.children.insert(
         0,
         NodeChild {
@@ -41,11 +38,10 @@ pub(crate) fn add_initial_conditions<T: SignalInfo>(
     Ok(())
 }
 
-pub(crate) fn handle_initial_oscillator_frequency<T: SignalInfo + Sized>(
+fn handle_initial_oscillator_frequency<T: SignalInfo + Sized>(
     signals: &[&T],
     parameters: &dyn ParameterLookup,
-    system_grid: TinySamples,
-) -> Result<ScheduledNode> {
+) -> Result<ScheduledNode<'static>> {
     let mut values = Vec::new();
     for signal in signals {
         if let Some(osc) = signal.oscillator() {
@@ -73,12 +69,13 @@ pub(crate) fn handle_initial_oscillator_frequency<T: SignalInfo + Sized>(
             values.push((signal.uid(), freq_unwrapped));
         }
     }
-    let node = ScheduledNode::new(
+    let kind = Kind::InitialOscillatorFrequency {
+        signals: values.iter().map(|(signal, _)| *signal).collect(),
+    };
+    let node = ScheduledNode::owned(
+        kind,
         IrKind::InitialOscillatorFrequency(InitialOscillatorFrequency { values }),
-        ScheduleInfoBuilder::new()
-            .length(0)
-            .grid(system_grid)
-            .build(),
+        Length::Known(tiny_samples(0)),
     );
     Ok(node)
 }

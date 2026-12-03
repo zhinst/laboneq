@@ -4,62 +4,19 @@
 use std::collections::HashMap;
 
 use anyhow::Context;
-use laboneq_dsl::operation::ExternalOrValue;
-use laboneq_dsl::types::{ParameterUid, SweepParameter, ValueOrParameter};
-use laboneq_units::tinysample::seconds_to_tinysamples;
+use laboneq_dsl::operation::OpaqueOrValue;
+use laboneq_dsl::types::ValueOrParameter;
+use laboneq_ir::IrKind;
 
-use crate::ScheduledNode;
 use crate::error::{Error, Result};
 use crate::parameter_resolver::ParameterResolver;
-use crate::utils::round_to_grid;
-use laboneq_ir::{IrKind, ParameterLookup};
 
-/// This function modifies the IR in place to resolve all real-time parameter references to their concrete values.
-///
-/// This function assumes that all loops have been fully unrolled prior to calling it.
-pub(crate) fn resolve_parameters(
-    ir: &mut ScheduledNode,
-    parameters: &HashMap<ParameterUid, SweepParameter>,
-    nt_parameters: &dyn ParameterLookup,
+/// Replaces the parameters in the fields of `kind` with their values.
+pub(crate) fn resolve_parameter_fields(
+    kind: &mut IrKind,
+    resolver: &ParameterResolver<'_>,
 ) -> Result<()> {
-    let resolver = ParameterResolver::new(parameters, nt_parameters);
-    resolve_parameters_impl(ir, &resolver)
-}
-
-fn resolve_parameters_impl(ir: &mut ScheduledNode, resolver: &ParameterResolver) -> Result<()> {
-    match &mut ir.kind {
-        IrKind::Loop(obj) => {
-            let parameters = &obj.parameters();
-            let mut resolver = resolver.child_scope(parameters)?;
-            // Check whether the loops are fully unrolled. Currently partial unrolling is not supported.
-            if !parameters.is_empty() && ir.children.len() != obj.iterations.get() as usize {
-                return Err(Error::new(format!(
-                    "Expected loop to be unrolled. Mismatch between loop iterations ({}) and number of children ({})",
-                    obj.iterations.get(),
-                    ir.children.len()
-                )));
-            }
-            for (iteration, child) in ir.children.iter_mut().enumerate() {
-                for param in parameters.iter() {
-                    resolver.set_iteration(*param, iteration)?;
-                }
-                resolve_parameters_impl(&mut child.node, &resolver)?;
-            }
-            Ok(())
-        }
-        _ => {
-            resolve_parameter_fields(ir, resolver)?;
-            for child in ir.children.iter_mut() {
-                resolve_parameters_impl(&mut child.node, resolver)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Resolves parameters of a node in-place.
-fn resolve_parameter_fields(node: &mut ScheduledNode, resolver: &ParameterResolver) -> Result<()> {
-    match &mut node.kind {
+    match kind {
         IrKind::SetOscillatorFrequency(obj) => {
             for (_, value) in &mut obj.values {
                 if let ValueOrParameter::Parameter(param_uid) = value {
@@ -140,42 +97,13 @@ fn resolve_parameter_fields(node: &mut ScheduledNode, resolver: &ParameterResolv
             }
         }
         IrKind::Acquire(obj) => {
-            for p in &mut obj.pulse_parameters {
-                for value in p.values_mut() {
-                    if let ExternalOrValue::ValueOrParameter(ValueOrParameter::Parameter(
-                        param_uid,
-                    )) = value
-                    {
-                        *value = ExternalOrValue::ValueOrParameter(ValueOrParameter::Value(
-                            resolver.get_value(param_uid)?,
-                        ));
-                    }
-                }
-            }
-            for p in &mut obj.parameters {
-                for value in p.values_mut() {
-                    if let ExternalOrValue::ValueOrParameter(ValueOrParameter::Parameter(
-                        param_uid,
-                    )) = value
-                    {
-                        *value = ExternalOrValue::ValueOrParameter(ValueOrParameter::Value(
-                            resolver.get_value(param_uid)?,
-                        ));
-                    }
-                }
-            }
-        }
-        IrKind::Delay { .. } => {
-            if let Some(param_uid) = node.schedule.length_param {
-                let length_step_seconds: f64 = resolver
-                    .get_value(&param_uid)?
-                    .try_into()
-                    .map_err(Error::new)
-                    .with_context(|| "Delay must be a real number (integer or float).")?;
-                let length_tinysample = seconds_to_tinysamples(length_step_seconds.into());
-                node.schedule.resolve_length(
-                    round_to_grid(length_tinysample.value(), node.schedule.grid.value()).into(),
-                );
+            for value in obj
+                .pulse_parameters
+                .iter_mut()
+                .chain(&mut obj.parameters)
+                .flat_map(HashMap::values_mut)
+            {
+                resolve_pulse_parameter(value, resolver)?;
             }
         }
         IrKind::PlayPulse(obj) => {
@@ -225,36 +153,12 @@ fn resolve_parameter_fields(node: &mut ScheduledNode, resolver: &ParameterResolv
                         .with_context(|| "Pulse set oscillator phase must be a numeric value.")?,
                 );
             }
-            for value in obj.pulse_parameters.values_mut() {
-                if let ExternalOrValue::ValueOrParameter(ValueOrParameter::Parameter(param_uid)) =
-                    value
-                {
-                    *value = ExternalOrValue::ValueOrParameter(ValueOrParameter::Value(
-                        resolver.get_value(param_uid)?,
-                    ));
-                }
-            }
-            for value in obj.parameters.values_mut() {
-                if let ExternalOrValue::ValueOrParameter(ValueOrParameter::Parameter(param_uid)) =
-                    value
-                {
-                    *value = ExternalOrValue::ValueOrParameter(ValueOrParameter::Value(
-                        resolver.get_value(param_uid)?,
-                    ));
-                }
-            }
-            if let Some(param_uid) = node.schedule.length_param {
-                let length_step_seconds: f64 = resolver
-                    .get_value(&param_uid)?
-                    .try_into()
-                    .map_err(Error::new)
-                    .with_context(
-                        || "Play pulse length must be a real number (integer or float).",
-                    )?;
-                let length_tinysample = seconds_to_tinysamples(length_step_seconds.into());
-                node.schedule.resolve_length(
-                    round_to_grid(length_tinysample.value(), node.schedule.grid.value()).into(),
-                );
+            for value in obj
+                .pulse_parameters
+                .values_mut()
+                .chain(obj.parameters.values_mut())
+            {
+                resolve_pulse_parameter(value, resolver)?;
             }
         }
         IrKind::ChangeOscillatorPhase(obj) => {
@@ -288,6 +192,13 @@ fn resolve_parameter_fields(node: &mut ScheduledNode, resolver: &ParameterResolv
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn resolve_pulse_parameter(value: &mut OpaqueOrValue, resolver: &ParameterResolver) -> Result<()> {
+    if let OpaqueOrValue::ValueOrParameter(ValueOrParameter::Parameter(uid)) = value {
+        *value = OpaqueOrValue::ValueOrParameter(ValueOrParameter::Value(resolver.get_value(uid)?));
     }
     Ok(())
 }

@@ -9,13 +9,13 @@ use pyo3::{IntoPyObjectExt, prelude::*, types::PyDict};
 
 use laboneq_common::named_id::NamedIdStore;
 use laboneq_common::types::Literal;
-use laboneq_dsl::operation::ExternalOrValue;
+use laboneq_dsl::operation::OpaqueOrValue;
 use laboneq_dsl::types::{
-    AcquisitionType, AveragingMode, ComplexOrFloat, ExternalParameterUid, NumericLiteral, PulseDef,
-    PulseKind, PulseParameterUid, ValueOrParameter,
+    AcquisitionType, AveragingMode, ComplexOrFloat, NumericLiteral, PulseDef, PulseKind,
+    PulseParameterUid, ValueOrParameter,
 };
 
-use crate::py_object_store::PyObjectStore;
+use crate::opaque_value_cache::OpaqueValueCache;
 
 /// Convert a [`NumericLiteral`] to a Python object.
 pub fn numeric_literal_to_py<'py>(
@@ -85,36 +85,33 @@ pub fn pulse_def_to_py<'py>(
 
 pub fn pulse_parameters_to_py_dict(
     py: Python,
-    parameters: &HashMap<PulseParameterUid, ExternalOrValue>,
+    parameters: &HashMap<PulseParameterUid, OpaqueOrValue>,
     id_store: &NamedIdStore,
-    external_parameters: &PyObjectStore<ExternalParameterUid>,
+    opaque_values: &mut OpaqueValueCache,
 ) -> PyResult<Py<PyDict>> {
     let dict = PyDict::new(py);
     for (key, value) in parameters.iter() {
         let key_str = id_store.resolve(*key).unwrap();
-        let value = external_or_value_to_py(py, value, id_store, external_parameters)?;
+        let value = opaque_or_value_to_py(py, value, id_store, opaque_values)?;
         dict.set_item(key_str, value)?;
     }
     Ok(dict.into())
 }
 
-fn external_or_value_to_py<'py>(
+/// Converts an [`OpaqueOrValue`] to a Python object.
+fn opaque_or_value_to_py<'py>(
     py: Python<'py>,
-    value: &ExternalOrValue,
+    value: &OpaqueOrValue,
     id_store: &NamedIdStore,
-    external_parameters: &PyObjectStore<ExternalParameterUid>,
+    opaque_values: &mut OpaqueValueCache,
 ) -> PyResult<Bound<'py, PyAny>> {
     match value {
-        ExternalOrValue::ExternalParameter(uid) => Ok(external_parameters
-            .resolve_to_python(uid)
-            .expect("Internal error: Failed to resolve external parameter uid to python object")
-            .bind(py))
-        .cloned(),
-        ExternalOrValue::ValueOrParameter(value_or_param) => {
+        OpaqueOrValue::Opaque(value) => opaque_values.to_py(py, value),
+        OpaqueOrValue::ValueOrParameter(value_or_param) => {
             value_or_parameter_to_py(py, value_or_param, id_store)
         }
-        ExternalOrValue::Bool(value) => value.into_bound_py_any(py),
-        ExternalOrValue::None => Ok(py.None().into_bound(py)),
+        OpaqueOrValue::Bool(value) => value.into_bound_py_any(py),
+        OpaqueOrValue::None => Ok(py.None().into_bound(py)),
     }
 }
 

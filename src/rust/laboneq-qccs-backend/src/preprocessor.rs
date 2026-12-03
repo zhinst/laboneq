@@ -15,10 +15,11 @@ use laboneq_common::types::AuxiliaryDevice;
 use laboneq_common::types::AuxiliaryDeviceKind;
 use laboneq_common::types::ChannelKey;
 use laboneq_common::types::SignalKind;
-use laboneq_compiler_py::compiler_backend::DeviceSignal;
-use laboneq_compiler_py::compiler_backend::ExperimentView;
-use laboneq_compiler_py::compiler_backend::PreprocessOutput;
+use laboneq_compiler::compiler_backend::DeviceSignal;
+use laboneq_compiler::compiler_backend::ExperimentView;
+use laboneq_compiler::compiler_backend::PreprocessOutput;
 
+use laboneq_dsl::ExperimentNode;
 use laboneq_dsl::signal_calibration::SignalCalibration;
 use laboneq_dsl::types::{OscillatorKind, PhysicalChannelUid};
 use laboneq_units::duration::Duration;
@@ -29,8 +30,8 @@ use smallvec::SmallVec;
 
 use crate::device_kind::DeviceKind;
 use laboneq_common::types::AwgKey;
-use laboneq_compiler_py::compiler_backend::CompilerBackendResult;
-use laboneq_compiler_py::compiler_backend::PreprocessedBackendData;
+use laboneq_compiler::compiler_backend::CompilerBackendResult;
+use laboneq_compiler::compiler_backend::PreprocessedBackendData;
 use laboneq_dsl::types::DeviceUid;
 use laboneq_dsl::types::SignalUid;
 use laboneq_error::{bail, laboneq_error};
@@ -189,6 +190,8 @@ pub struct BackendSignal {
     pub awg_key: AwgKey,
     pub awg_index: u16,
     pub ppc_channel: Option<ChannelKey>,
+    /// Whether any operation of the experiment names the signal, in any near-time step.
+    pub has_operations: bool,
 }
 
 impl PreprocessedBackendData for QccsBackendPreprocessedData {
@@ -253,6 +256,7 @@ pub(crate) fn preprocess_experiment(
     );
 
     let setup_has_shf = device_kinds.values().any(DeviceKind::is_shf);
+    let signals_with_operations = signals_with_operations(experiment.root);
 
     let mut backend_signals = Vec::with_capacity(experiment.signals.len());
     let mut device_signals = Vec::with_capacity(experiment.signals.len());
@@ -318,6 +322,7 @@ pub(crate) fn preprocess_experiment(
             awg_key,
             awg_index,
             ppc_channel: ppc_connections.get(&signal.uid).copied(),
+            has_operations: signals_with_operations.contains(&signal.uid),
             // Filled in below, once the passes over the device signals have
             // settled the calibration.
             calibration: SignalCalibration::default(),
@@ -338,6 +343,7 @@ pub(crate) fn preprocess_experiment(
             sampling_rate,
             sample_multiple: NonZeroU16::new(device_traits.sample_multiple)
                 .expect("device traits define a non-zero sequencer grid"),
+            oscillator_times: device_kind.oscillator_times(),
         });
     }
 
@@ -369,6 +375,17 @@ pub(crate) fn preprocess_experiment(
         device_signals,
         setup_fingerprint,
     ))
+}
+
+/// The signals that any operation of the experiment names, in any near-time step.
+fn signals_with_operations(root: &ExperimentNode) -> HashSet<SignalUid> {
+    let mut signals = HashSet::new();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        signals.extend(node.kind.signals());
+        nodes.extend(&node.children);
+    }
+    signals
 }
 
 fn contains_option(

@@ -73,7 +73,6 @@ def classes_by_short_name() -> OrderedDict[str, type]:
         "laboneq.core.types.enums",
         "laboneq.data.artifacts_qccs",
         "laboneq.data.experiment_results",
-        "laboneq.executor.executor",
         "laboneq.dsl.device.io_units.logical_signal",
         "laboneq.dsl.device.io_units.physical_channel",
         "laboneq.dsl.device.instruments",

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use laboneq_compiler_py::compiler_backend::ParameterValues;
+use laboneq_compiler::compiler_backend::ParameterValues;
 use laboneq_dsl::signal_calibration::OutputRoute;
 use laboneq_dsl::types::PhysicalChannelUid;
 use laboneq_dsl::types::{DeviceUid, ParameterUid, SignalUid};
@@ -209,7 +209,7 @@ mod tests {
 
     use crate::ports::{Port, parse_port};
     use crate::setup_description::InstrumentKind;
-    use laboneq_compiler_py::compiler_backend::ParameterValues;
+    use laboneq_compiler::compiler_backend::ParameterValues;
     use laboneq_dsl::signal_calibration::OutputRoute;
     use laboneq_dsl::types::ValueOrParameter;
 

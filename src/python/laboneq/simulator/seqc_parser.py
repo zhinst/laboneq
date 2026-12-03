@@ -30,9 +30,9 @@ from pycparser.c_ast import (
 )
 from pycparser.c_parser import CParser
 
+from laboneq._rust.qccs import Prng
 from laboneq.compiler.common.compiler_settings import EXECUTETABLEENTRY_LATENCY
 from laboneq.core.types.enums.wave_type import WaveType
-from laboneq.core.utilities.prng import PRNG
 from laboneq.data.artifacts_qccs import ArtifactsCodegen
 
 if TYPE_CHECKING:
@@ -532,7 +532,7 @@ class SimpleRuntime:
         self._command_table_by_index = {
             ct["index"]: ct for ct in (self.descriptor.command_table or [])
         }
-        self._prng = PRNG()
+        self._prng = Prng()
 
     def _last_played_sample(self) -> int:
         ev = self.seqc_simulation.events

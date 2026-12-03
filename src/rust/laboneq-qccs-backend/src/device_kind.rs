@@ -8,7 +8,8 @@ use std::fmt::Display;
 use codegenerator_py::DeviceKind as CodegenDeviceKind;
 use laboneq_common::device_traits;
 use laboneq_common::device_traits::DeviceTraits;
-use laboneq_units::duration::{Frequency, Hertz};
+use laboneq_compiler::compiler_backend::OscillatorTimes;
+use laboneq_units::duration::{Frequency, Hertz, seconds};
 
 use crate::device_traits::{HDAWG_TRAITS, SHFQA_TRAITS, SHFSG_TRAITS, UHFQA_TRAITS};
 
@@ -50,6 +51,18 @@ impl DeviceKind {
             DeviceKind::Shfqa => &SHFQA_TRAITS,
             DeviceKind::Shfsg => &SHFSG_TRAITS,
             DeviceKind::Uhfqa => &UHFQA_TRAITS,
+        }
+    }
+
+    pub(crate) fn oscillator_times(&self) -> OscillatorTimes {
+        let (set_latency, reset_duration) = match self {
+            DeviceKind::Hdawg => (304e-9, 80e-9),
+            DeviceKind::Shfqa | DeviceKind::Shfsg => (88e-9, 56e-9),
+            DeviceKind::Uhfqa => (0.0, 40e-9),
+        };
+        OscillatorTimes {
+            set_latency: seconds(set_latency),
+            reset_duration: seconds(reset_duration),
         }
     }
 

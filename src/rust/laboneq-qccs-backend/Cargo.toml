@@ -22,13 +22,12 @@ rustc-hash = { workspace = true }
 
 laboneq-capnp = { workspace = true }
 laboneq-qccs-capnp = { workspace = true }
-laboneq-compiler-py = { workspace = true }
+laboneq-compiler = { workspace = true }
 laboneq-common = { workspace = true }
 laboneq-dsl = { workspace = true }
 laboneq-ir = { workspace = true }
 laboneq-error = { workspace = true }
 laboneq-units = { workspace = true }
-laboneq-py-utils = { workspace = true }
 codegenerator-py = { workspace = true }
 laboneq-log = { workspace = true }
 

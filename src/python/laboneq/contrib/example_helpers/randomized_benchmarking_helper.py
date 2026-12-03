@@ -261,7 +261,7 @@ def calculate_inverse_clifford_index(
 
 def calculate_clifford_sequence_indices(
     seq_length: int,
-    cliffords: tuple[tuple[str]],
+    cliffords: tuple[tuple[str, ...], ...],
     elementary_gates: dict[str, np.ndarray] = elem_gates,
     rng: nprnd.Generator | None = None,
 ) -> npt.NDArray[int]:

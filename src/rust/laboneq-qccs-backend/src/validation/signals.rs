@@ -4,7 +4,7 @@
 use laboneq_common::device_traits::DeviceTraits;
 use laboneq_common::types::SignalKind;
 
-use laboneq_compiler_py::compiler_backend::{ParameterMap, ParameterValues};
+use laboneq_compiler::compiler_backend::{ParameterMap, ParameterValues};
 use laboneq_dsl::signal_calibration::PortMode;
 use laboneq_dsl::types::{AcquisitionType, ValueOrParameter};
 use laboneq_error::{WithContext, bail};

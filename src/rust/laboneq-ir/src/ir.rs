@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use laboneq_dsl::hqcs::Predicate;
-use laboneq_dsl::operation::{ExternalOrValue, MarkStaleTarget};
+use laboneq_dsl::operation::{MarkStaleTarget, OpaqueOrValue};
 // Re-export for convenience
 pub use laboneq_dsl::types::MatchTarget;
 use laboneq_dsl::types::{
@@ -159,8 +159,8 @@ pub struct PlayPulse {
     pub phase: Option<ValueOrParameter<f64>>,
     pub increment_oscillator_phase: Option<ValueOrParameter<f64>>,
     pub set_oscillator_phase: Option<ValueOrParameter<f64>>,
-    pub parameters: HashMap<PulseParameterUid, ExternalOrValue>,
-    pub pulse_parameters: HashMap<PulseParameterUid, ExternalOrValue>,
+    pub parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
+    pub pulse_parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
     pub markers: Vec<Marker>,
 }
 
@@ -177,8 +177,8 @@ pub struct Acquire {
     pub handle: HandleUid,
     pub integration_length: TinySamples,
     pub kernels: Vec<PulseUid>,
-    pub parameters: Vec<HashMap<PulseParameterUid, ExternalOrValue>>,
-    pub pulse_parameters: Vec<HashMap<PulseParameterUid, ExternalOrValue>>,
+    pub parameters: Vec<HashMap<PulseParameterUid, OpaqueOrValue>>,
+    pub pulse_parameters: Vec<HashMap<PulseParameterUid, OpaqueOrValue>>,
     pub acquisition_type: AcquisitionType,
 }
 

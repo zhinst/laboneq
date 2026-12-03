@@ -16,11 +16,11 @@ from laboneq.controller.api.async_controller_api import (
     AsyncControllerAPI,
 )
 from laboneq.controller.api.commons import (
+    SUBMISSION_CONTENT_TYPE,
     APIError,
     ClientCallbackServer,
     SubmissionHandle,
     encode_submission,
-    needs_callback_channel,
     readyz_not_ready_reason,
     reraise_controller_exception,
 )
@@ -37,13 +37,14 @@ from laboneq.controller.constants import (
 from laboneq.controller.controller_core import SubmissionStatus
 from laboneq.controller.utilities.exception import HardwareNotReadyError
 from laboneq.core.exceptions import LabOneQException
+from laboneq.core.types.compiled_experiment import compiler_output_bytes
 from laboneq.serializers import from_dict
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from laboneq.core.types.compiled_experiment import CompiledExperiment
     from laboneq.data.instrument_topology import InstrumentTopology
-    from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
     from laboneq.dsl.result.results import Results
 
@@ -77,6 +78,9 @@ class AsyncRemoteController(AsyncControllerAPI):
         until the submission or the controller is closed. It looks a callback up
         when the service calls it, so that callbacks added to the mapping later
         are served as well.
+
+        `remote_url` may redirect to the service, as
+        `http://<host>/<system>` of a ZQCS system does.
         """
         remote_controller = AsyncRemoteController(
             remote_url=remote_url,
@@ -110,12 +114,13 @@ class AsyncRemoteController(AsyncControllerAPI):
             self._headers["X-LabOneQ-Ignore-Version-Mismatch"] = str(
                 ignore_version_mismatch
             ).lower()
-        self._callback_server = ClientCallbackServer(
-            remote_url, self._headers, self._neartime_callbacks, self._has_ended
-        )
 
     async def _connect(self):
         await self._wait_until_live()
+        # Created here, as `_wait_until_live` may change `_remote_url`.
+        self._callback_server = ClientCallbackServer(
+            self._remote_url, self._headers, self._neartime_callbacks, self._has_ended
+        )
 
     async def _wait_until_live(self) -> None:
         """Poll the controller service's `/livez` endpoint until the service is up.
@@ -125,13 +130,19 @@ class AsyncRemoteController(AsyncControllerAPI):
         retry until `/livez` answers or `_LIVEZ_TIMEOUT_S` elapses.
         `get_not_ready_reason` reports whether the service can run experiments.
         """
-        url = f"{self._remote_url}/livez"
         deadline = time.monotonic() + self._LIVEZ_TIMEOUT_S
         last_error = "no response received"
         while True:
             try:
                 async with httpx.AsyncClient(transport=self._transport) as client:
-                    resp = await client.get(url, headers=self._headers)
+                    resp = await client.get(
+                        f"{self._remote_url}/livez", headers=self._headers
+                    )
+                if resp.next_request is not None:
+                    # The redirect of a ZQCS system drops the path, so the target
+                    # may be the service itself.
+                    target = str(resp.next_request.url)
+                    self._remote_url = target.removesuffix("/livez").rstrip("/")
                 if resp.status_code == 200:
                     return
                 last_error = f"{resp.status_code}: {resp.text}"
@@ -189,15 +200,22 @@ class AsyncRemoteController(AsyncControllerAPI):
 
     async def submit_experiment(
         self,
-        scheduled_experiment: ScheduledExperiment,
+        compiled_experiment: CompiledExperiment,
         handle: SubmissionHandle | None = None,
-        coprocessor_payload_overrides: dict[str, bytes] | None = None,
     ) -> SubmissionHandle:
-        body = encode_submission(scheduled_experiment, coprocessor_payload_overrides)
+        body = encode_submission(
+            compiler_output_bytes(compiled_experiment),
+            compiled_experiment.coprocessor_payload_overrides,
+        )
         if handle is None:
             handle = SubmissionHandle()
-        reply = await self._request("PUT", f"v1/experiments/{handle.hex}", json=body)
-        if needs_callback_channel(reply, self._neartime_callbacks):
+        data = await self._request_json(
+            "PUT",
+            f"v1/experiments/{handle.hex}",
+            content=body,
+            content_type=SUBMISSION_CONTENT_TYPE,
+        )
+        if data["client_callbacks"]:
             await self._callback_server.start(handle)
         return handle
 
@@ -225,29 +243,47 @@ class AsyncRemoteController(AsyncControllerAPI):
         return cast("Results", from_dict(data["results"]))
 
     async def cancel_experiment(self, handle: SubmissionHandle) -> None:
-        await self._request("DELETE", f"v1/experiments/{handle.hex}")
+        await self._request("POST", f"v1/experiments/{handle.hex}/cancel")
 
     async def close_submission(self, handle: SubmissionHandle) -> None:
         await self._callback_server.stop(handle)
-        await self.cancel_experiment(handle)
+        await self._request("DELETE", f"v1/experiments/{handle.hex}")
 
     async def _request_json(
-        self, method: str, path: str, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        content: bytes | None = None,
+        content_type: str | None = None,
     ) -> dict[str, Any]:
-        data = await self._request(method, path, json=json)
+        data = await self._request(
+            method, path, content=content, content_type=content_type
+        )
         if not isinstance(data, dict):
             raise APIError("Unexpected response from server")
         return data
 
     async def _request(
-        self, method: str, path: str, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        content: bytes | None = None,
+        content_type: str | None = None,
     ) -> dict[str, Any] | None:
         url = f"{self._remote_url}/{path.lstrip('/')}"
+        headers = self._headers
+        if content_type is not None:
+            headers = {**headers, "Content-Type": content_type}
         # TODO(2K): Consider reusing the client, which however will create a problem
         # of the client lifecycle management and a proper cleanup. For now, we create
         # a new client for each request, which is simpler to manage.
         async with httpx.AsyncClient(transport=self._transport) as client:
-            resp = await client.request(method, url, json=json, headers=self._headers)
+            resp = await client.request(
+                method,
+                url,
+                content=content,
+                headers=headers,
+            )
 
             if 400 <= resp.status_code < 600:
                 reraise_controller_exception(resp)

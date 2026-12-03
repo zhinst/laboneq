@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
-from laboneq.dsl.quantum.qpu_topology import QPUTopology
+from laboneq.dsl.quantum.qpu_topology import QPUTopology, TopologyEdgeKey
 from laboneq.dsl.quantum.quantum_element import QuantumElement
 from laboneq.dsl.quantum.quantum_operations import QuantumOperations
 from laboneq.dsl.session import Session
@@ -336,6 +336,31 @@ class QPU:
         """Return new quantum elements that are a copy of the original quantum elements."""
         return [q.copy() for q in self.quantum_elements]
 
+    def copy(self) -> QPU:
+        """Return a copy of the QPU."""
+        if self.groups:
+            quantum_elements = {
+                name: [q.copy() for q in group]
+                for name, group in self.groups._groups.items()
+            }
+        else:
+            quantum_elements = self.copy_quantum_elements()
+        qpu = type(self)(quantum_elements, self.quantum_operations.copy())
+        qpu._quantum_operations_input = self._quantum_operations_input
+        for edge in self.topology.edges():
+            qpu.topology.add_edge(
+                edge.tag,
+                edge.source_node,
+                edge.target_node,
+                parameters=edge.parameters.copy()
+                if edge.parameters is not None
+                else None,
+                quantum_element=edge.quantum_element.uid
+                if edge.quantum_element is not None
+                else None,
+            )
+        return qpu
+
     @classmethod
     def _get_invalid_param_paths(
         cls, quantum_element, overrides: dict[str, Any]
@@ -404,7 +429,7 @@ class QPU:
     def update(
         self,
         parameters: dict[
-            str | tuple[str, str, str], dict[str, int | float | str | dict | None]
+            str | TopologyEdgeKey, dict[str, int | float | str | dict | None]
         ],
     ) -> None:
         """Updates quantum object parameters.
@@ -422,8 +447,9 @@ class QPU:
 
         !!! note
             The key for a quantum element is the quantum element UID. The key for a
-            topology edge is the tuple `(tag, source node UID, target node UID)`, as
-            returned by the `self.topology.edge_keys()` method.
+            topology edge is the
+            [TopologyEdgeKey][laboneq.dsl.quantum.TopologyEdgeKey], as returned by
+            the `self.topology.edge_keys()` method.
 
         Raises:
             TypeError:
@@ -440,7 +466,7 @@ class QPU:
                 and all(isinstance(k, str) for k in key)
             ):
                 raise TypeError(
-                    f"The key {key} has invalid type: {type(key)}. Expected type: str | tuple[str, str, str]."
+                    f"The key {key} has invalid type: {type(key)}. Expected type: str | TopologyEdgeKey."
                 )
 
             if isinstance(key, str):

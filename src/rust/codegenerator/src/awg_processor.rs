@@ -1,6 +1,7 @@
 // Copyright 2026 Zurich Instruments AG
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::{collections::HashMap, sync::Arc};
 
@@ -9,15 +10,28 @@ use laboneq_dsl::types::SignalUid;
 use laboneq_error::laboneq_error;
 
 use crate::Result;
+use crate::ir::compilation_job::Signal;
 use crate::ir::compilation_job::{AwgCore, DeviceKind, SignalKind};
 use crate::ir::compilation_job::{Oscillator, OscillatorKind};
 
-pub(crate) fn process_awgs(awgs: &mut [AwgCore]) -> Result<()> {
+/// Order the AWGs and allocate the SHFQA generator channels and the hardware
+/// oscillators of each.
+///
+/// The signals in `signals_with_operations` come first. If the oscillators do not
+/// suffice, the other signals go without one. With `spectroscopy`, an SHFQA has
+/// oscillator 0 only.
+pub(crate) fn process_awgs(
+    awgs: &mut [AwgCore],
+    signals_with_operations: &HashSet<SignalUid>,
+    spectroscopy: bool,
+) -> Result<()> {
     // Sort the signals for consistent ordering.
     order_awgs(awgs);
-    allocate_shfqa_generator_channels(awgs);
+    allocate_shfqa_generator_channels(awgs, signals_with_operations);
     for awg in awgs.iter_mut() {
-        for (signal_uid, osc_index) in allocate_oscillators(awg)? {
+        for (signal_uid, osc_index) in
+            allocate_oscillators(awg, signals_with_operations, spectroscopy)?
+        {
             awg.add_oscillator_index(signal_uid, osc_index);
         }
     }
@@ -49,8 +63,12 @@ fn order_awgs(awgs: &mut [AwgCore]) {
 
 /// Allocate generator channels (waveform slots) for SHFQA devices.
 ///
-/// Each signal needs to correspond to a unique waveform slot on the device.
-fn allocate_shfqa_generator_channels(awgs: &mut [AwgCore]) {
+/// Each signal needs to correspond to a unique waveform slot on the device. The
+/// signals in `signals_with_operations` take the first slots.
+fn allocate_shfqa_generator_channels(
+    awgs: &mut [AwgCore],
+    signals_with_operations: &HashSet<SignalUid>,
+) {
     let mut shfqa_generator_allocation = HashMap::new();
 
     for awg in awgs.iter_mut() {
@@ -58,10 +76,10 @@ fn allocate_shfqa_generator_channels(awgs: &mut [AwgCore]) {
             continue;
         }
         let awg_key = awg.key();
-        for signal in awg.signals.iter_mut() {
-            if signal.kind != SignalKind::IQ {
-                continue;
-            }
+        let generator_signals = awg.signals.iter_mut().filter(|s| s.kind == SignalKind::IQ);
+        let (with_operations, without): (Vec<_>, Vec<_>) =
+            generator_signals.partition(|s| signals_with_operations.contains(&s.uid));
+        for signal in with_operations.into_iter().chain(without) {
             let generator_channel = *shfqa_generator_allocation
                 .entry(awg_key.clone())
                 .and_modify(|f| *f += 1)
@@ -76,14 +94,48 @@ fn allocate_shfqa_generator_channels(awgs: &mut [AwgCore]) {
 
 /// Allocate hardware oscillators to signals on the given AWG, based on the AWG's device kind and available oscillators determined by device options.
 ///
+/// The signals in `signals_with_operations` come first. If the oscillators do not
+/// suffice, the other signals go without one, the last signals first. With
+/// `spectroscopy`, an SHFQA has oscillator 0 only.
+///
 /// Returns a mapping of signal UIDs to allocated hardware oscillator indices, or an error if there are not enough oscillators available.
-pub(crate) fn allocate_oscillators(awg: &AwgCore) -> Result<HashMap<SignalUid, u16>> {
-    let mut available_oscs =
-        available_oscillators(awg.device_kind(), awg.uid, &awg.options, awg.is_shfqc);
+fn allocate_oscillators(
+    awg: &AwgCore,
+    signals_with_operations: &HashSet<SignalUid>,
+    spectroscopy: bool,
+) -> Result<HashMap<SignalUid, u16>> {
+    let has_operations = |signal: &Signal| signals_with_operations.contains(&signal.uid);
+    let mut signals = awg.signals.iter().collect::<Vec<_>>();
+    // Sort by channel for stable ordering.
+    signals.sort_by(|a, b| a.channels.cmp(&b.channels));
+    signals.sort_by_key(|signal| !has_operations(signal));
+    loop {
+        let allocation = allocate_oscillators_to(awg, signals.clone(), spectroscopy);
+        let can_drop_signal = signals.last().is_some_and(|signal| !has_operations(signal));
+        if allocation.is_ok() || !can_drop_signal {
+            return allocation;
+        }
+        signals.pop();
+    }
+}
 
-    let mut hw_modulated_signals = awg
-        .signals
-        .iter()
+/// Allocate the hardware oscillators of `awg` to the `signals` that need one, in
+/// their order.
+fn allocate_oscillators_to(
+    awg: &AwgCore,
+    signals: Vec<&Arc<Signal>>,
+    spectroscopy: bool,
+) -> Result<HashMap<SignalUid, u16>> {
+    let mut available_oscs = available_oscillators(
+        awg.device_kind(),
+        awg.uid,
+        &awg.options,
+        awg.is_shfqc,
+        spectroscopy,
+    );
+
+    let mut hw_modulated_signals = signals
+        .into_iter()
         .filter_map(|s| {
             if let Some(osc) = &s.oscillator
                 && osc.kind == OscillatorKind::HARDWARE
@@ -94,9 +146,6 @@ pub(crate) fn allocate_oscillators(awg: &AwgCore) -> Result<HashMap<SignalUid, u
             }
         })
         .collect::<Vec<_>>();
-
-    // Sort by channel for stable ordering.
-    hw_modulated_signals.sort_by(|a, b| a.0.channels.cmp(&b.0.channels));
 
     // TODO(2K): This is a workaround for two signals that have different
     // oscillators, but the same fixed frequency: measure and acquire
@@ -170,6 +219,7 @@ fn available_oscillators(
     awg_index: u16,
     options: &DeviceOptions,
     is_shfqc: bool,
+    spectroscopy: bool,
 ) -> AvailableOscillators {
     let (available_oscs, opt_msg) = match device {
         DeviceKind::UHFQA => (vec![0], None),
@@ -184,7 +234,9 @@ fn available_oscillators(
             }
         }
         DeviceKind::SHFQA => {
-            if options.contains("LRT") {
+            if spectroscopy {
+                (vec![0], Some("Spectroscopy mode uses oscillator 0 only."))
+            } else if options.contains("LRT") {
                 const OSC_COUNT_SHFQA_LRT: u16 = 3;
                 const OSC_COUNT_SHFQA_SHFQC: u16 = 6;
 

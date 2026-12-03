@@ -13,9 +13,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.104"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approx"
@@ -61,24 +61,24 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bytes"
-version = "1.12.1"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "capnp"
-version = "0.27.3"
+version = "0.28.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98216f4102645406ce4dbb0d2b3511cae502537885bae5662812ccc1fe6b04e7"
+checksum = "7d9952f6bc2f7bd6b3d8b09240ec4cb3bd4702e170768d94b621e0ab89c78499"
 dependencies = [
  "embedded-io",
 ]
 
 [[package]]
 name = "capnpc"
-version = "0.27.0"
+version = "0.28.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82ca16312ddb64529d31c8dc46148671c22e57b80134fa5f17811ad5a6a79492"
+checksum = "b0793ed0d261b5dfe4e7cf0a36a32f6123858bcf09dc57c22b8cc001253d2745"
 dependencies = [
  "capnp",
 ]
@@ -91,7 +91,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "codegenerator"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "codegenerator-utils",
  "crossbeam-epoch",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "codegenerator-py"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "codegenerator",
  "codegenerator-utils",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "codegenerator-utils"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-common",
  "laboneq-dsl",
@@ -334,9 +334,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "heck"
@@ -376,12 +376,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
 name = "interval-calculator"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "anyhow",
  "thiserror",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-capnp"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnp",
  "laboneq-capnp-build",
@@ -423,14 +423,14 @@ dependencies = [
 
 [[package]]
 name = "laboneq-capnp-build"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnpc",
 ]
 
 [[package]]
 name = "laboneq-common"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-error",
  "laboneq-units",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-compiled-experiment-py"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnp",
  "laboneq-capnp",
@@ -456,8 +456,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "laboneq-compiler-py"
-version = "27.1.0-b1"
+name = "laboneq-compiler"
+version = "27.1.0-b2"
 dependencies = [
  "anyhow",
  "approx",
@@ -469,15 +469,11 @@ dependencies = [
  "laboneq-error",
  "laboneq-ir",
  "laboneq-log",
- "laboneq-opentelemetry-python",
- "laboneq-py-utils",
  "laboneq-scheduler",
- "laboneq-tracing",
  "laboneq-units",
  "num-complex",
  "num-integer",
  "numeric-array",
- "pyo3",
  "rustc-hash",
  "serde_json",
  "thiserror",
@@ -485,8 +481,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "laboneq-compiler-py"
+version = "27.1.0-b2"
+dependencies = [
+ "laboneq-common",
+ "laboneq-compiler",
+ "laboneq-error",
+ "laboneq-opentelemetry-python",
+ "laboneq-py-utils",
+ "laboneq-tracing",
+ "pyo3",
+]
+
+[[package]]
 name = "laboneq-dsl"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-common",
  "laboneq-error",
@@ -494,11 +503,12 @@ dependencies = [
  "num-complex",
  "num-traits",
  "numeric-array",
+ "twox-hash",
 ]
 
 [[package]]
 name = "laboneq-error"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-log",
  "pyo3",
@@ -507,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-experiment-py"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnp",
  "laboneq-capnp",
@@ -525,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-ir"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-common",
  "laboneq-dsl",
@@ -537,14 +547,14 @@ dependencies = [
 
 [[package]]
 name = "laboneq-log"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "laboneq-opentelemetry-python"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-tracing",
  "opentelemetry",
@@ -555,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-pulse-sampling"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-error",
  "log",
@@ -566,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-pulse-sampling-py"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "codegenerator-utils",
  "laboneq-common",
@@ -582,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-py-utils"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "laboneq-common",
  "laboneq-dsl",
@@ -591,12 +601,11 @@ dependencies = [
  "num-complex",
  "numeric-array",
  "pyo3",
- "twox-hash",
 ]
 
 [[package]]
 name = "laboneq-qccs-backend"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "approx",
  "capnp",
@@ -605,12 +614,11 @@ dependencies = [
  "itertools",
  "laboneq-capnp",
  "laboneq-common",
- "laboneq-compiler-py",
+ "laboneq-compiler",
  "laboneq-dsl",
  "laboneq-error",
  "laboneq-ir",
  "laboneq-log",
- "laboneq-py-utils",
  "laboneq-qccs-capnp",
  "laboneq-units",
  "pyo3",
@@ -620,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-qccs-capnp"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnp",
  "laboneq-capnp-build",
@@ -628,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-qccs-codegen-artifacts-py"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "capnp",
  "laboneq-compiled-experiment-py",
@@ -639,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-rust"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "codegenerator-py",
  "laboneq-compiled-experiment-py",
@@ -654,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-scheduler"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "anyhow",
  "itertools",
@@ -673,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-tracing"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -686,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "laboneq-units"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "derive_more",
  "num-traits",
@@ -776,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "numeric-array"
-version = "27.1.0-b1"
+version = "27.1.0-b2"
 dependencies = [
  "approx",
  "num-complex",
@@ -883,9 +891,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "portable-atomic"
@@ -1074,9 +1082,9 @@ dependencies = [
 
 [[package]]
 name = "regex"
-version = "1.13.1"
+version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -1086,9 +1094,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.18"
+version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -1097,9 +1105,9 @@ dependencies = [
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rustc-hash"
@@ -1201,9 +1209,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.5"
+version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "string-interner"
@@ -1424,18 +1432,18 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "zerocopy"
-version = "0.8.63"
+version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5fe1f8f1b06191a00962174c61aa5005e0bb391a6d80d07e24d115c01a92ed8"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
 dependencies = [
  "zerocopy-derive",
 ]
 
 [[package]]
 name = "zerocopy-derive"
-version = "0.8.63"
+version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "863ad3ac83293fb4d740aedbfdc9240dd8d1a50c1099acd76ce80ce7c7230c7f"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
 dependencies = [
  "proc-macro2",
  "quote",

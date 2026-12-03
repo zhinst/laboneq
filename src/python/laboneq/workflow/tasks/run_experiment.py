@@ -129,9 +129,8 @@ class RunExperimentOptions:
 
     Attributes:
         include_results_metadata:
-            Passed to `Session.run` to specify whether the `.device_setup`,
-            `.experiment` and `.compiled_experiment` attributes of the
-            result should be populated.
+            Passed to `Session.run` to specify whether the `.device_setup`
+            and `.experiment` attributes of the result should be populated.
             Default: False.
         return_legacy_results:
             Alias for `include_results_metadata`. Deprecated.
@@ -167,8 +166,8 @@ class RunExperimentOptions:
     include_results_metadata: bool = workflow.option_field(
         False,
         description="Passed to `Session.run` to specify whether"
-        " the `.device_setup`, `.experiment` and `.compiled_experiment`"
-        " attributes of the result should be populated.",
+        " the `.device_setup` and `.experiment` attributes of the result"
+        " should be populated.",
     )
 
     return_legacy_results: bool = workflow.option_field(

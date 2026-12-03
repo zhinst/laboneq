@@ -28,7 +28,8 @@ Note:
     This service runs a single uvicorn worker. Multiple workers are
     intentionally unsupported because the controller drives the hardware
     in-process. Concurrent clients share that process, and each client has an
-    experiment queue of its own.
+    experiment queue of its own. ``--max-concurrent-experiments`` sets how many
+    experiments of different clients run at the same time.
 """
 
 from __future__ import annotations
@@ -249,6 +250,9 @@ Examples:
   laboneq-controller --devicesetup lab_setup.json --emulation
   laboneq-controller --instrumenttopology topology.yaml --emulation
 
+  # Run experiments of up to four clients at the same time
+  laboneq-controller --zqcs http://host.example.com/system-name --max-concurrent-experiments 4
+
   # With pre-registered near-time callbacks
   laboneq-controller --dataserver 192.168.1.50 --callbacks my_callbacks.py
 
@@ -312,7 +316,12 @@ Examples:
         "--callbacks",
         metavar="MODULE",
         help="Python module file containing near-time callback functions. "
-        "All public callable attributes will be registered as callbacks.",
+        "All public callable attributes will be registered as callbacks. "
+        "With --max-concurrent-experiments above 1, a callback can run for "
+        "several experiments at once. A callback that keeps state between calls "
+        "must then allow for calls from other experiments in between, and a "
+        "synchronous callback, which runs in a worker thread, also for calls at "
+        "the same time.",
     )
     parser.add_argument(
         "--reset-devices",
@@ -342,6 +351,17 @@ Examples:
         metavar="SECONDS",
         help="Fail a run when its client callback channel stays detached "
         "longer than this many seconds (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--max-concurrent-experiments",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Run experiments of up to N clients at the same time, each over its "
+        "own connection to the instruments.  The experiments of one client run "
+        "one after another.  Callbacks loaded with --callbacks can then run for "
+        "several experiments at once.  Requires instruments that run experiments "
+        "concurrently, such as ZQCS (default: %(default)s).",
     )
     parser.add_argument(
         "-v",
@@ -398,6 +418,9 @@ Examples:
 
     if parsed_args.channel_absence_timeout <= 0:
         parser.error("--channel-absence-timeout must be positive")
+
+    if parsed_args.max_concurrent_experiments < 1:
+        parser.error("--max-concurrent-experiments must be at least 1")
 
     # Parse dataserver address
     dataserver: tuple[str, str] | None = None
@@ -499,6 +522,7 @@ Examples:
         print(f"  Callbacks:   {', '.join(neartime_callbacks.keys())}")
     else:
         print("  Callbacks:   None registered")
+    print(f"  Concurrency: {parsed_args.max_concurrent_experiments}")
     if device_setup is not None:
         print(f"  Setup:       {parsed_args.devicesetup}")
     elif parsed_args.zqcs:
@@ -522,6 +546,7 @@ Examples:
         instrument_topology=instrument_topology,
         public_url=parsed_args.public_url,
         channel_absence_timeout_s=parsed_args.channel_absence_timeout,
+        max_concurrent_experiments=parsed_args.max_concurrent_experiments,
     )
 
     uvicorn.run(

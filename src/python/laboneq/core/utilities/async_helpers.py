@@ -6,11 +6,10 @@ from __future__ import annotations
 import asyncio
 import concurrent
 import concurrent.futures
-import signal
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
@@ -41,6 +40,28 @@ async def wait_for(awaitable: Awaitable[T], timeout_s: float | None) -> T:
     return inner.result()
 
 
+async def wait_through_cancellation(
+    task: asyncio.Future[object], on_cancel: Callable[[], object] | None = None
+) -> None:
+    """Waits for *task* to end, even if the caller is cancelled meanwhile.
+
+    Does not cancel *task*. The first cancellation of the caller calls
+    *on_cancel*, if given, and is re-raised once *task* has ended. Does not
+    raise the exception of *task*.
+    """
+    cancellation: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError as error:
+            if cancellation is None:
+                cancellation = error
+                if on_cancel is not None:
+                    on_cancel()
+    if cancellation is not None:
+        raise cancellation
+
+
 # Required to keep sync interface callable from Jupyter Notebooks
 # See https://blog.jupyter.org/ipython-7-0-async-repl-a35ce050f7f7
 class EventLoopHolder:
@@ -62,11 +83,31 @@ class EventLoopHolder:
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def run(self, func: Callable[..., Coroutine[None, None, T]], *args, **kwargs) -> T:
+        """Runs `func(*args, **kwargs)` as a task on the event loop and returns its result.
+
+        The first `KeyboardInterrupt` in the calling thread during the call
+        cancels the task and waits for it to end. If the task ends with the
+        cancellation, re-raises the `KeyboardInterrupt`, and otherwise returns
+        its result or raises its exception. A second `KeyboardInterrupt` during
+        the call raises at once, and leaves the task running on the loop.
+        """
         self._ensure_event_loop()
-        with self._override_sigint_handler():
-            return self._wait_with_yielding(
-                asyncio.run_coroutine_threadsafe(func(*args, **kwargs), self._loop)
-            )
+        assert self._loop is not None
+        # The future that `run_coroutine_threadsafe` returns is done once it is
+        # cancelled, before the task has ended. `outcome` is set only once the
+        # task has ended.
+        outcome: concurrent.futures.Future[T] = concurrent.futures.Future()
+        call = asyncio.run_coroutine_threadsafe(
+            _settle(func(*args, **kwargs), outcome), self._loop
+        )
+        try:
+            return self._wait_with_yielding(outcome)
+        except KeyboardInterrupt as interrupt:
+            call.cancel()
+            try:
+                return self._wait_with_yielding(outcome)
+            except asyncio.CancelledError:
+                raise interrupt from None
 
     def start(self) -> None:
         if not self._loop:
@@ -92,37 +133,30 @@ class EventLoopHolder:
         asyncio.set_event_loop(self._loop)
         self._loop.run_forever()
 
-    @contextmanager
-    def _override_sigint_handler(self):
-        if threading.current_thread() is not threading.main_thread():
-            # SIGINT handler can only be overridden in the main thread,
-            # TODO(2K): Mechanism to interrupt the event loop running in a thread
-            yield
-            return
-        orig_handler = signal.getsignal(signal.SIGINT)
-        signal.signal(signal.SIGINT, self._sigint_handler)
-        try:
-            yield
-        finally:
-            signal.signal(signal.SIGINT, orig_handler)
-
-    def _sigint_handler(self, *args):
-        asyncio.run_coroutine_threadsafe(self._cancel_all_tasks(), self._loop).result()
-
-    async def _cancel_all_tasks(self):
-        this_task = asyncio.current_task()
-        for task in asyncio.all_tasks():
-            if task != this_task:
-                task.cancel()
-
     def _wait_with_yielding(self, future: concurrent.futures.Future[T]) -> T:
         while True:
             try:
-                # Exit future wait every 0.1s to handle SIGINT, balancing
-                # responsiveness and CPU load.
+                # Exit the wait every 0.1 s, so that a `KeyboardInterrupt` can
+                # raise in the calling thread, balancing responsiveness and CPU
+                # load.
                 return future.result(timeout=0.1)  # @IgnoreException
             except concurrent.futures.TimeoutError:
                 pass
+
+
+async def _settle(
+    coro: Coroutine[None, None, T], outcome: concurrent.futures.Future[T]
+) -> None:
+    """Awaits *coro*, and sets its result or exception on *outcome*.
+
+    Sets *outcome* also if *coro* is cancelled, and raises the exception of
+    *coro* again.
+    """
+    try:
+        outcome.set_result(await coro)
+    except BaseException as error:
+        outcome.set_exception(error)
+        raise
 
 
 class AsyncWorker(Generic[T]):

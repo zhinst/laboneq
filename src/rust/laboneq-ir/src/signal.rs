@@ -46,6 +46,16 @@ pub struct Signal {
     /// The part of the alignment delay too fine for the sequencer grid.
     pub signal_alignment_delay: Duration<Second>,
     pub signal_delay: Duration<Second>,
+    pub oscillator_times: OscillatorTimes,
+}
+
+/// Time the schedule reserves for the hardware oscillator commands of a signal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OscillatorTimes {
+    /// Time reserved for a frequency switch.
+    pub set_latency: Duration<Second>,
+    /// Time reserved for a phase reset.
+    pub reset_duration: Duration<Second>,
 }
 
 pub mod builder {
@@ -85,6 +95,10 @@ pub mod builder {
                     port_delay: None,
                     start_delay: 0.0.into(),
                     signal_alignment_delay: 0.0.into(),
+                    oscillator_times: OscillatorTimes {
+                        set_latency: 0.0.into(),
+                        reset_duration: 0.0.into(),
+                    },
                     range: None,
                     precompensation: None,
                     added_outputs: vec![],

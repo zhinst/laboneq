@@ -4,15 +4,16 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json as json_module
 import logging
+import tarfile
 import time
 import uuid
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import httpx
-import pybase64
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import (
     ConnectionClosed,
@@ -20,7 +21,6 @@ from websockets.exceptions import (
     InvalidHandshake,
 )
 
-from laboneq import __version__
 from laboneq.controller.api.callback_client import (
     ClientCallbackSession,
     Done,
@@ -38,15 +38,13 @@ from laboneq.controller.utilities.exception import (
     LabOneQControllerException,
 )
 from laboneq.dsl.result.results import Results
-from laboneq.serializers import from_dict, to_dict
-from laboneq.serializers.implementations import ScheduledExperimentSerializer
+from laboneq.serializers import from_dict
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from laboneq.controller.controller_core import ControllerSubmission
     from laboneq.data.experiment_results import AcquiredResult, ExperimentResults
-    from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
 
 _logger = logging.getLogger(__name__)
@@ -61,36 +59,79 @@ AUTH_HEADER = "Authorization"
 AUTH_SCHEME = "Bearer"
 
 
+SUBMISSION_CONTENT_TYPE = "application/x-tar"
+"""Content type of the body of `PUT v1/experiments/{uuid}`."""
+
+_COMPILER_OUTPUT = "compiler_output"
+_PAYLOAD_PREFIX = "coprocessor_payload_overrides/"
+_END_OF_ARCHIVE = bytes(2 * tarfile.BLOCKSIZE)
+
+
 def encode_submission(
-    scheduled_experiment: ScheduledExperiment,
+    compiler_output: bytes,
     coprocessor_payload_overrides: dict[str, bytes] | None = None,
-) -> dict[str, Any]:
-    """Build the JSON body of `PUT v1/experiments/{uuid}`."""
-    serialized = cast("dict", to_dict(scheduled_experiment))
-    return {
-        "scheduled_experiment": serialized,
-        "coprocessor_payload_overrides": {
-            label: pybase64.b64encode(payload).decode("ascii")
+) -> bytes:
+    """Build the body of `PUT v1/experiments/{uuid}`."""
+    files = {
+        _COMPILER_OUTPUT: compiler_output,
+        **{
+            _PAYLOAD_PREFIX + label: payload
             for label, payload in (coprocessor_payload_overrides or {}).items()
         },
     }
+    parts: list[bytes] = []
+    for name, data in files.items():
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        parts += (
+            info.tobuf(tarfile.PAX_FORMAT),
+            data,
+            bytes(-len(data) % tarfile.BLOCKSIZE),
+        )
+    parts.append(_END_OF_ARCHIVE)
+    return b"".join(parts)
 
 
-def decode_submission(
-    body: dict[str, Any],
-) -> tuple[ScheduledExperiment, dict[str, bytes]]:
-    """Read a `PUT v1/experiments/{uuid}` body written by `encode_submission`.
+def decode_submission(body: bytes) -> tuple[bytes, dict[str, bytes]]:
+    """Read the compiler output and the coprocessor payload overrides from the body of `PUT v1/experiments/{uuid}`.
 
-    Does not check which LabOne Q version wrote the body.
+    Raises:
+        ValueError: If the body is not a valid submission body.
     """
-    serialized = {**body["scheduled_experiment"], "__laboneq_version__": __version__}
-    return (
-        ScheduledExperimentSerializer.from_dict(serialized),
-        {
-            label: pybase64.b64decode(value.encode("ascii"))
-            for label, value in body.get("coprocessor_payload_overrides", {}).items()
-        },
-    )
+    try:
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:") as archive:
+            members = archive.getmembers()
+            end_of_members = archive.offset
+    except tarfile.TarError as error:
+        raise ValueError(
+            f"The submission body is not a tar archive: {error}"
+        ) from error
+    # A tar archive has no table of contents: a body cut off between two files
+    # reads as an archive with fewer files, unless the end marker is required.
+    if not body.startswith(_END_OF_ARCHIVE, end_of_members):
+        raise ValueError("The submission archive has no end-of-archive marker.")
+    files: dict[str, bytes] = {}
+    for member in members:
+        end = member.offset_data + member.size
+        # `isfile()` also holds for sparse files, whose data is not stored as is.
+        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or end > len(body):
+            raise ValueError(
+                f"The submission archive holds {member.name!r}, which is not a"
+                " complete regular file."
+            )
+        if member.name in files:
+            raise ValueError(f"The submission archive repeats {member.name!r}.")
+        files[member.name] = body[member.offset_data : end]
+    if _COMPILER_OUTPUT not in files:
+        raise ValueError(f"The submission archive holds no {_COMPILER_OUTPUT!r}.")
+    compiler_output = files.pop(_COMPILER_OUTPUT)
+    for name in files:
+        if not name.startswith(_PAYLOAD_PREFIX):
+            raise ValueError(f"The submission archive holds an unexpected {name!r}.")
+    overrides = {
+        name.removeprefix(_PAYLOAD_PREFIX): data for name, data in files.items()
+    }
+    return compiler_output, overrides
 
 
 class APIError(Exception):
@@ -234,21 +275,6 @@ def reraise_controller_exception(resp: httpx.Response) -> None:
         raise InvalidCallbackArgumentsError(message)
 
 
-def needs_callback_channel(
-    submit_reply: dict[str, Any] | None,
-    neartime_callbacks: Mapping[str, Callable[..., Any]],
-) -> bool:
-    """Whether the client must open the callback channel after a submission.
-
-    Without `client_callbacks` in *submit_reply*, the service may call any of
-    *neartime_callbacks*.
-    """
-    client_callbacks = (submit_reply or {}).get("client_callbacks")
-    if client_callbacks is None:
-        return bool(neartime_callbacks)
-    return bool(client_callbacks)
-
-
 class SubmissionHandle:
     """A handle representing a submitted experiment for tracking and identification.
 
@@ -271,7 +297,7 @@ class SubmissionHandle:
         keys or in sets for efficient collection operations.
 
     Example:
-        >>> handle = controller.submit_experiment(scheduled_experiment)
+        >>> handle = controller.submit_experiment(compiled_experiment)
         >>> print(handle.hex)  # 32-character hex string
         >>> # Use with controller API:
         >>> status = controller.get_experiment_status(handle)

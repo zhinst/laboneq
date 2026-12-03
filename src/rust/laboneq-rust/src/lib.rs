@@ -6,6 +6,7 @@ use pyo3::wrap_pyfunction;
 
 mod compiled_experiment;
 mod compiler;
+mod qccs;
 mod utils;
 
 #[pymodule]
@@ -31,6 +32,10 @@ fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let device_setup = utils::create_py_module(m.py(), "utils")?;
     modules.set_item("laboneq._rust.utils", &device_setup)?;
     m.add_submodule(&device_setup)?;
+
+    let qccs = qccs::create_py_module(py, "qccs")?;
+    modules.set_item("laboneq._rust.qccs", &qccs)?;
+    m.add_submodule(&qccs)?;
 
     let compiler = laboneq_compiler_py::create_py_module(m.py(), "compiler")
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{}", e)))?;

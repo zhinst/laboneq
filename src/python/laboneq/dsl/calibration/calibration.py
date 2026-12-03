@@ -40,9 +40,8 @@ class Calibration:
 
     Attributes:
         calibration_items:
-            mapping from a UID of a
-            [Calibratable][laboneq.dsl.calibration.Calibratable] to
-            the actual
+            mapping from the path of a logical signal or physical channel,
+            or the UID of an experiment signal, to its
             [SignalCalibration][laboneq.dsl.calibration.SignalCalibration].
 
     !!! version-changed "Changed in version 26.1.0"

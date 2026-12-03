@@ -7,17 +7,15 @@
 //! represent the result of the code generation process for an AWG.
 
 use codegenerator::pulse_map::PulseMap;
+use laboneq_py_utils::opaque_value_cache::OpaqueValueCache;
 use laboneq_py_utils::py_export::{complex_or_float_to_py, pulse_parameters_to_py_dict};
-use laboneq_py_utils::py_object_store::PyObjectStore;
 use numpy::PyArray1;
 use pyo3::types::{PyDict, PyList};
 use pyo3::{IntoPyObjectExt, intern, prelude::*};
 use std::collections::HashMap;
 
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_dsl::types::{
-    ExternalParameterUid, FixedValueOrParameter, PumpCancellationSource, Quantity, Unit,
-};
+use laboneq_dsl::types::{FixedValueOrParameter, PumpCancellationSource, Quantity, Unit};
 use laboneq_units::duration::{Duration, Second};
 
 use codegenerator::ir::compilation_job::ChannelIndex;
@@ -600,12 +598,7 @@ pub struct SeqCGenOutputPy {
 }
 
 impl SeqCGenOutputPy {
-    pub fn new(
-        py: Python,
-        mut results: SeqCGenOutput,
-        id_store: &NamedIdStore,
-        external_parameters: &PyObjectStore<ExternalParameterUid>,
-    ) -> PyResult<Self> {
+    pub fn new(py: Python, mut results: SeqCGenOutput, id_store: &NamedIdStore) -> PyResult<Self> {
         let result_handle_maps = results
             .awg_results
             .iter()
@@ -664,8 +657,7 @@ impl SeqCGenOutputPy {
             ppc_settings: convert_ppc_settings(py, results.ppc_settings, id_store),
             requires_long_readout: requires_long_readout.into(),
             waves: create_waves(py, results.waveforms, results.waveform_store).unwrap(),
-            pulse_map: pulse_map_to_py(py, results.pulse_map, id_store, external_parameters)?
-                .unbind(),
+            pulse_map: pulse_map_to_py(py, results.pulse_map, id_store)?.unbind(),
         };
         Ok(output)
     }
@@ -1032,8 +1024,8 @@ fn pulse_map_to_py<'py>(
     py: Python<'py>,
     pulse_map: PulseMap,
     id_store: &NamedIdStore,
-    external_parameters: &PyObjectStore<ExternalParameterUid>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let mut opaque_values = OpaqueValueCache::default();
     let pulse_map_entry_cls = py
         .import(intern!(py, "laboneq.data.artifacts_qccs"))?
         .getattr(intern!(py, "PulseMapEntry"))?;
@@ -1110,13 +1102,13 @@ fn pulse_map_to_py<'py>(
                         py,
                         &instance.parameters,
                         id_store,
-                        external_parameters,
+                        &mut opaque_values,
                     )?;
                     let pulse_pulse_parameters = pulse_parameters_to_py_dict(
                         py,
                         &instance.pulse_parameters,
                         id_store,
-                        external_parameters,
+                        &mut opaque_values,
                     )?;
 
                     kwargs.set_item(intern!(py, "play_pulse_parameters"), play_pulse_parameters)?;

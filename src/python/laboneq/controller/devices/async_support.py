@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from zhinst.comms_schemas.labone.core import (
         AnnotatedValue,
         DataQueue,
+        ZIContext,
     )
 
     from laboneq.controller.devices.device_setup_dao import (
@@ -156,9 +157,12 @@ class DataServerConnection:
         devices_json: str,
         fullversion_str: str,
         setup_caps: SetupCaps,
+        context: ZIContext | None = None,
     ):
         self._server_qualifier = server_qualifier
         self._data_server = data_server
+        # Owned by this connection, and None for an emulated data server.
+        self._context = context
         self._devices_json = devices_json
         self._fullversion_str = fullversion_str
         self._log_queue: DataQueue | None = None
@@ -188,36 +192,44 @@ class DataServerConnection:
     ) -> DataServerConnection:
         host = server_qualifier.host
         port = server_qualifier.port
-        if emulator_state is None:
-            data_server = await labone.KernelSession.create(
-                kernel_info=labone.KernelInfo.zi_connection(),
-                host=host,
-                port=port,
-                timeout=to_l1_timeout(timeout_s),
-            )
-        else:
-            # Fool the type checker that the KernelSessionEmulator is a KernelSession
-            data_server = cast(
-                "KernelSession",
-                KernelSessionEmulator(serial="ZI", emulator_state=emulator_state),
-            )
-
+        context: ZIContext | None = None
         try:
-            (
-                devices_json,
-                fullversion_str,
-            ) = (
-                r.value
-                for r in await asyncio.gather(
-                    data_server.get(cls._devices_node_path),
-                    data_server.get(cls._fullversion_node_path),
+            if emulator_state is None:
+                context = labone.ZIContext()
+                data_server = await labone.KernelSession.create(
+                    kernel_info=labone.KernelInfo.zi_connection(),
+                    host=host,
+                    port=port,
+                    context=context,
+                    timeout=to_l1_timeout(timeout_s),
                 )
-            )
-        except labone.NotFoundError as error:
-            raise LabOneQControllerException(
-                f"Data server at {host}:{port} does not provide required information. "
-                "Is it supported by this version of LabOne Q?"
-            ) from error
+            else:
+                # Fool the type checker that the KernelSessionEmulator is a KernelSession
+                data_server = cast(
+                    "KernelSession",
+                    KernelSessionEmulator(serial="ZI", emulator_state=emulator_state),
+                )
+
+            try:
+                (
+                    devices_json,
+                    fullversion_str,
+                ) = (
+                    r.value
+                    for r in await asyncio.gather(
+                        data_server.get(cls._devices_node_path),
+                        data_server.get(cls._fullversion_node_path),
+                    )
+                )
+            except labone.NotFoundError as error:
+                raise LabOneQControllerException(
+                    f"Data server at {host}:{port} does not provide required information. "
+                    "Is it supported by this version of LabOne Q?"
+                ) from error
+        except BaseException:
+            if context is not None:
+                context.close()
+            raise
 
         _logger.info(
             "Connected to Zurich Instruments LabOne Data Server version %s at %s:%s",
@@ -232,7 +244,18 @@ class DataServerConnection:
             devices_json=str(devices_json),
             fullversion_str=str(fullversion_str),
             setup_caps=setup_caps,
+            context=context,
         )
+
+    def close(self):
+        """Close the connection to the data server.
+
+        Does nothing for an emulated data server, or if the connection is
+        closed already.
+        """
+        context, self._context = self._context, None
+        if context is not None:
+            context.close()
 
     @property
     def data_server(self) -> KernelSession:
@@ -344,6 +367,10 @@ class DataServerConnections:
         for server_uid, data_server in self._valid_data_servers:
             data_server.dump_logs(server_uid)
 
+    def close(self):
+        for _, data_server in self._valid_data_servers:
+            data_server.close()
+
 
 class InstrumentConnection:
     """Encapsulates the API implementation to prevent contaminating
@@ -353,9 +380,14 @@ class InstrumentConnection:
         self,
         control_impl: KernelSession | None = None,
         readout_impl: KernelSession | None = None,
+        contexts: list[ZIContext] | None = None,
     ):
         self._impl = control_impl
         self._readout_impl = readout_impl
+        # Owned by this connection. Control and readout each have their own, so
+        # that reading out a large result does not hold up the control requests
+        # that run the experiment.
+        self._contexts = [] if contexts is None else contexts
 
     @staticmethod
     async def connect(
@@ -375,27 +407,39 @@ class InstrumentConnection:
                 ),
             )
             return InstrumentConnection(instrument, instrument)
-        instrument_control = await labone.KernelSession.create(
-            kernel_info=labone.KernelInfo.device_connection(
-                device_id=device_qualifier.options.serial,
-                interface=device_qualifier.options.interface,
-            ),
-            host=server_qualifier.host,
-            port=server_qualifier.port,
-            context=labone.ZIContext(),
-            timeout=to_l1_timeout(timeout_s),
-        )
-        instrument_readout = await labone.KernelSession.create(
-            kernel_info=labone.KernelInfo.device_connection(
-                device_id=device_qualifier.options.serial,
-                interface=device_qualifier.options.interface,
-            ),
-            host=server_qualifier.host,
-            port=server_qualifier.port,
-            context=labone.ZIContext(),
-            timeout=to_l1_timeout(timeout_s),
-        )
-        return InstrumentConnection(instrument_control, instrument_readout)
+        contexts: list[ZIContext] = []
+
+        async def create_session() -> KernelSession:
+            contexts.append(labone.ZIContext())
+            return await labone.KernelSession.create(
+                kernel_info=labone.KernelInfo.device_connection(
+                    device_id=device_qualifier.options.serial,
+                    interface=device_qualifier.options.interface,
+                ),
+                host=server_qualifier.host,
+                port=server_qualifier.port,
+                context=contexts[-1],
+                timeout=to_l1_timeout(timeout_s),
+            )
+
+        try:
+            instrument_control = await create_session()
+            instrument_readout = await create_session()
+        except BaseException:
+            for context in contexts:
+                context.close()
+            raise
+        return InstrumentConnection(instrument_control, instrument_readout, contexts)
+
+    def close(self):
+        """Close the connections to the instrument.
+
+        Does nothing for an emulated instrument, or if the connections are
+        closed already.
+        """
+        contexts, self._contexts = self._contexts, []
+        for context in contexts:
+            context.close()
 
     @property
     def impl(self) -> KernelSession:

@@ -7,10 +7,10 @@ use laboneq_common::types::AwgKey;
 use laboneq_dsl::types::{AcquisitionType, SignalUid};
 use laboneq_units::tinysample::TinySamples;
 
-use crate::{ScheduleInfo, ScheduledNode, SignalInfo};
-use laboneq_ir::IrKind;
+use crate::scheduled_node::{Kind, Length};
+use crate::{ScheduledNode, SignalInfo};
 
-/// Adjust the length of nodes containing '[IrKind::Acquire]' in the given scheduled node so
+/// Adjust the length of acquisitions in the given scheduled node so
 /// that acquisitions on the same AWG occupy the same length.
 pub(crate) fn adjust_acquisition_lengths(
     node: &mut ScheduledNode,
@@ -25,7 +25,7 @@ pub(crate) fn adjust_acquisition_lengths(
     if signals_to_adjust.is_empty() {
         return;
     }
-    let mut acquires: HashMap<SignalUid, Vec<&mut ScheduleInfo>> = HashMap::new();
+    let mut acquires: HashMap<SignalUid, Vec<&mut Length>> = HashMap::new();
     collect_acquisition_schedules(node, &signals_to_adjust, &mut acquires);
     let acquire_per_awg = group_acquisitions_by_awg(acquires, signals);
     // For each AWG, find the maximum acquisition length and set all acquisition nodes to that length
@@ -44,16 +44,13 @@ fn collect_signals_for_adjustment(signals: &HashMap<SignalUid, impl SignalInfo>)
 fn collect_acquisition_schedules<'a>(
     node: &'a mut ScheduledNode,
     target_signals: &Vec<SignalUid>,
-    acquires: &mut HashMap<SignalUid, Vec<&'a mut ScheduleInfo>>,
+    acquires: &mut HashMap<SignalUid, Vec<&'a mut Length>>,
 ) {
-    if let IrKind::Acquire(obj) = &node.kind {
-        if !target_signals.contains(&obj.signal) {
+    if let Kind::Acquire { signal, .. } = node.kind {
+        if !target_signals.contains(&signal) {
             return;
         }
-        acquires
-            .entry(obj.signal)
-            .or_default()
-            .push(&mut node.schedule);
+        acquires.entry(signal).or_default().push(&mut node.length);
     } else {
         for child in node.children.iter_mut() {
             collect_acquisition_schedules(&mut child.node, target_signals, acquires);
@@ -62,10 +59,10 @@ fn collect_acquisition_schedules<'a>(
 }
 
 fn group_acquisitions_by_awg<'a>(
-    acquires: HashMap<SignalUid, Vec<&'a mut ScheduleInfo>>,
+    acquires: HashMap<SignalUid, Vec<&'a mut Length>>,
     signals: &HashMap<SignalUid, impl SignalInfo>,
-) -> HashMap<AwgKey, Vec<&'a mut ScheduleInfo>> {
-    let mut acquire_per_awg: HashMap<AwgKey, Vec<&'a mut ScheduleInfo>> = HashMap::new();
+) -> HashMap<AwgKey, Vec<&'a mut Length>> {
+    let mut acquire_per_awg: HashMap<AwgKey, Vec<&'a mut Length>> = HashMap::new();
 
     for (signal_uid, acquires) in acquires {
         let signal_info = signals
@@ -81,13 +78,17 @@ fn group_acquisitions_by_awg<'a>(
 }
 
 fn calculate_max_lengths_per_awg(
-    acquire_per_awg: &HashMap<AwgKey, Vec<&mut ScheduleInfo>>,
+    acquire_per_awg: &HashMap<AwgKey, Vec<&mut Length>>,
 ) -> HashMap<AwgKey, TinySamples> {
     acquire_per_awg.iter().fold(HashMap::new(), {
         |mut acc, (awg_key, acquires)| {
             let max_length = acquires
                 .iter()
-                .map(|acquire| acquire.length())
+                .map(|acquire| {
+                    acquire
+                        .known()
+                        .expect("Expected acquisition to have length")
+                })
                 .max()
                 .expect("There should be at least one acquisition");
             acc.insert(*awg_key, max_length);
@@ -97,7 +98,7 @@ fn calculate_max_lengths_per_awg(
 }
 
 fn apply_max_lengths_to_acquisitions(
-    mut acquires_by_awg: HashMap<AwgKey, Vec<&mut ScheduleInfo>>,
+    mut acquires_by_awg: HashMap<AwgKey, Vec<&mut Length>>,
     max_lengths_by_awg: HashMap<AwgKey, TinySamples>,
 ) {
     for (awg_key, acquires) in acquires_by_awg.iter_mut() {
@@ -106,7 +107,7 @@ fn apply_max_lengths_to_acquisitions(
             .expect("Max length should exist for every AWG");
 
         for acquire in acquires {
-            acquire.resolve_length(*max_length);
+            **acquire = Length::Known(*max_length);
         }
     }
 }

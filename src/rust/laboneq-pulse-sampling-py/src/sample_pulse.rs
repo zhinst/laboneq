@@ -12,16 +12,15 @@ use pyo3::types::{PyComplex, PyDict, PySlice};
 
 use codegenerator_utils::pulse_sampling::{self, PulseSpec};
 use laboneq_common::named_id::NamedIdStore;
-use laboneq_dsl::operation::ExternalOrValue;
+use laboneq_dsl::operation::OpaqueOrValue;
 use laboneq_dsl::types::{
-    BuiltinPulse, ExternalParameterUid, NumericLiteral, PulseFunction, PulseParameterUid,
+    BuiltinPulse, NumericLiteral, OpaquePayload, OpaqueValue, PulseFunction, PulseParameterUid,
     ValueOrParameter,
 };
 use laboneq_pulse_sampling::{EnvelopeShape, PulseRequest, Samples};
 use laboneq_py_utils::constant_serializer;
 use laboneq_py_utils::pulse_library;
 use laboneq_py_utils::py_constant::{self, PyConstant};
-use laboneq_py_utils::py_object_store::{PyObjectPayload, PyObjectStore};
 use numeric_array::NumericArray;
 
 use crate::PythonSampler;
@@ -66,10 +65,9 @@ fn sample_pulse<'py>(
     let (start, end) = subslice.unwrap_or((0, length_samples));
 
     let mut id_store = NamedIdStore::new();
-    let mut external_parameters = PyObjectStore::<ExternalParameterUid>::new();
     let parameters = pulse_parameters
         .as_ref()
-        .map(|p| parameters_from_py(p, &mut id_store, &mut external_parameters))
+        .map(|p| parameters_from_py(p, &mut id_store))
         .transpose()?;
     let samples = samples.map(|s| sampled_array(py, &s)).transpose()?;
     let builtin_names = pulse_library::builtin_names(py)?;
@@ -114,7 +112,7 @@ fn sample_pulse<'py>(
     } else {
         Samples::Real(vec![0.0; end - start])
     };
-    let sampler = PythonSampler::new(&id_store, &external_parameters);
+    let sampler = PythonSampler::new(&id_store);
     let targets = &mut [samples.as_samples_mut()];
     laboneq_pulse_sampling::sample_pulses(&[pulse], targets, sampling_rate, &sampler, None)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -129,30 +127,23 @@ fn sample_pulse<'py>(
 fn parameters_from_py(
     parameters: &Bound<'_, PyDict>,
     id_store: &mut NamedIdStore,
-    external_parameters: &mut PyObjectStore<ExternalParameterUid>,
-) -> PyResult<HashMap<PulseParameterUid, ExternalOrValue>> {
-    let py = parameters.py();
+) -> PyResult<HashMap<PulseParameterUid, OpaqueOrValue>> {
     let mut result = HashMap::new();
     for (key, value) in parameters.iter() {
         let key = PulseParameterUid(id_store.get_or_insert(key.extract::<String>()?));
-        let constant =
-            |literal| ExternalOrValue::ValueOrParameter(ValueOrParameter::Value(literal));
-        let mut external = |payload| {
-            PyResult::Ok(ExternalOrValue::ExternalParameter(
-                external_parameters.store(py, payload)?,
-            ))
-        };
+        let constant = |literal| OpaqueOrValue::ValueOrParameter(ValueOrParameter::Value(literal));
+        let opaque = |payload| OpaqueOrValue::Opaque(OpaqueValue::new(payload));
         let value = match py_constant::classify_value(&value)? {
-            PyConstant::None => ExternalOrValue::None,
+            PyConstant::None => OpaqueOrValue::None,
             PyConstant::Float(value) => constant(NumericLiteral::Float(value)),
             PyConstant::Int(value) => constant(NumericLiteral::Int(value)),
             PyConstant::Complex(value) => constant(NumericLiteral::Complex(value)),
-            PyConstant::Bool(value) => ExternalOrValue::Bool(value),
-            PyConstant::Str(value) => external(PyObjectPayload::Str(value))?,
-            PyConstant::RawBytes(value) => external(PyObjectPayload::RawBytes(value))?,
-            PyConstant::Opaque => external(PyObjectPayload::Json(
-                &constant_serializer::serialize_json(&value)?,
-            ))?,
+            PyConstant::Bool(value) => OpaqueOrValue::Bool(value),
+            PyConstant::Str(value) => opaque(OpaquePayload::Str(value.to_owned())),
+            PyConstant::RawBytes(value) => opaque(OpaquePayload::RawBytes(value.to_vec())),
+            PyConstant::Opaque => opaque(OpaquePayload::PythonValue(
+                constant_serializer::serialize_json(&value)?,
+            )),
         };
         result.insert(key, value);
     }

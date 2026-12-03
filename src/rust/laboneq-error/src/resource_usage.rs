@@ -28,6 +28,7 @@ impl ResourceExhaustionError {
     }
 
     /// Returns the message without the `ResourceLimitationError` label.
+    #[cfg(feature = "pyo3")]
     pub(crate) fn message(&self) -> String {
         self.source.to_string()
     }

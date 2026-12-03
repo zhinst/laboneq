@@ -126,10 +126,17 @@ pub fn ir_to_codegen_ir(
         .map(|builder| builder.build())
         .collect::<Vec<_>>();
 
+    let signals_with_operations = hardware_setup
+        .signals
+        .iter()
+        .filter(|signal| signal.has_operations)
+        .map(|signal| signal.signal_uid)
+        .collect();
+    let spectroscopy = experiment.acquisition_type.is_spectroscopy();
     // We must process the AWGs before building the tree, since
     // the signals are shared in the nodes.
     // TODO: Refactor to avoid this somewhat awkward ordering.
-    process_awgs(&mut awgs)?;
+    process_awgs(&mut awgs, &signals_with_operations, spectroscopy)?;
 
     let sweep_parameters = experiment
         .parameters

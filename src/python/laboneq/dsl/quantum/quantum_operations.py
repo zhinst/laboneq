@@ -9,26 +9,27 @@ import contextlib
 import functools
 import inspect
 import textwrap
+import warnings
 from collections.abc import Callable
 from numbers import Number
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 
 from laboneq.core.types.enums.execution_type import ExecutionType
 from laboneq.core.utilities.highlight import pygmentize
-from laboneq.dsl.experiment import builtins, pulse_library
+from laboneq.dsl.experiment import Reserve, Section, builtins, pulse_library
 from laboneq.dsl.experiment.build_experiment import _qubits_from_args
 from laboneq.dsl.parameter import Parameter
 from laboneq.dsl.quantum import QuantumElement
 from laboneq.dsl.quantum._multimethod import MultiMethod
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
+    from laboneq.dsl.experiment.operation import Operation as ExperimentOperation
     from laboneq.dsl.experiment.pulse import Pulse
     from laboneq.dsl.quantum.qpu import QPU
-    from laboneq.simple import (
-        Section,
-    )
 
 
 def quantum_operation(
@@ -272,6 +273,8 @@ class QuantumOperations:
 
         self.qpu = qpu
         self._ops: dict[str, MultiMethod] = {}
+        self._reserve_only_used_lines = False
+        self._reserving_operations: list[_ReservingOperation] | None = None
 
         for name, f in self.BASE_OPS.items():
             self.register(f.copy(), name=name)
@@ -402,6 +405,51 @@ class QuantumOperations:
         """Return the names of the registered quantum operations."""
         return sorted(self._ops.keys())
 
+    @contextlib.contextmanager
+    def reserve_only_used_lines(self) -> Iterator[None]:
+        """Reserve only the signal lines that an operation uses.
+
+        By default, an operation reserves all the signal lines of its quantum
+        elements. Operations on the same quantum element therefore cannot
+        overlap each other.
+
+        Inside the context, an operation reserves only the lines of its quantum
+        elements that it uses. Operations that do not use the same line can
+        then overlap. An operation uses each line that it acts on, for example
+        with a pulse, a delay, an acquisition, a trigger or a reserve.
+
+        Operations called by another operation reserve the signal lines that
+        the outermost operation uses. They therefore keep the order that they
+        have outside the context.
+
+        An operation that does not use any signal line of a quantum element,
+        such as `barrier`, reserves all the lines of that quantum element.
+
+        !!! note
+            Operations that must stay in order need to either share a signal
+            line, use `barrier`, or go outside the context.
+
+        Example:
+            Play a flux pulse during a Ramsey sequence on the same qubit, and
+            then measure the qubit. `ramsey` reserves only the drive line and
+            `flux_pulse` reserves only the flux line, so they overlap.
+            `measure` is outside the context, so it reserves all lines and
+            starts after both:
+
+            ```python
+            with qops.reserve_only_used_lines():
+                qops.ramsey(q, delay=100e-9, ramsey_phase=0.0)
+                qops.flux_pulse(q, amplitude=0.1, length=100e-9)
+            qops.measure(q, "result")
+            ```
+        """
+        previous = self._reserve_only_used_lines, self._reserving_operations
+        self._reserve_only_used_lines = True
+        try:
+            yield
+        finally:
+            self._reserve_only_used_lines, self._reserving_operations = previous
+
     def register(
         self,
         f: Callable,
@@ -518,6 +566,34 @@ def _check_equal_op_markers(
             f"Operation markers are not equal. Existing operation marker: {op._op_marker}. "
             f"Incompatible operation marker: {getattr(func_value, '_quantum_op', _QuantumOperationMarker())}{type_sig_string}."
         )
+
+
+def _used_lines(children: Iterable[Section | ExperimentOperation]) -> set[str]:
+    """Return the signal lines that section children and their subsections use."""
+    lines = set()
+    stack = list(children)
+    while stack:
+        child = stack.pop()
+        if isinstance(child, Section):
+            # A section also uses each line that it plays a trigger on.
+            lines.update(child.trigger)
+            stack.extend(child.children)
+        elif getattr(child, "signal", None) is not None:
+            lines.add(child.signal)
+    return lines
+
+
+class _ReservingOperation(NamedTuple):
+    section: Section
+    qubits: list[QuantumElement]
+
+    def add_reserves(self, used: set[str]) -> None:
+        """Reserve the used lines of each qubit, or all its lines if none are used."""
+        reserves = []
+        for q in self.qubits:
+            lines = [line for line in q.signals.values() if line in used]
+            reserves += [Reserve(signal=line) for line in lines or q.signals.values()]
+        self.section.children[:0] = reserves
 
 
 class Operation:
@@ -646,6 +722,10 @@ class Operation:
     def omit_reserves(self, *args: object, **kw: object) -> Section | list[Section]:
         """Calls the operation but *without* reserving the qubit signals.
 
+        !!! version-changed "Deprecated in version 27.1"
+            Call the operation inside the
+            `QuantumOperations.reserve_only_used_lines()` context instead.
+
         This should be used with care. Reserving the signals ensures that operations on
         the same qubit do not overlap. When the reserves are omitted, the caller must
         take care themselves that any overlaps of operations on the same qubit are
@@ -663,6 +743,13 @@ class Operation:
         Returns:
             A LabOne Q section containing the operation.
         """
+        warnings.warn(
+            "`omit_reserves` is deprecated and will be removed in a future release."
+            " Call the operation inside the"
+            " `QuantumOperations.reserve_only_used_lines()` context instead.",
+            FutureWarning,
+            stacklevel=2,
+        )
         return self._call(args, kw, omit_reserves=True)
 
     def _duplicate_qubit_uids(self, qubits: list[QuantumElement]) -> list[str]:
@@ -850,12 +937,47 @@ class Operation:
         else:
             maybe_section = contextlib.nullcontext()
 
+        qops = self._quantum_ops
         with maybe_section as op_section:
-            if reserve_signals:
-                self._reserve_signals(qubits)
-            self._op(self._quantum_ops, *args, **kw)
+            if not qops._reserve_only_used_lines:  # outside the context
+                if reserve_signals:
+                    self._reserve_signals(qubits)
+                self._op(qops, *args, **kw)
+            elif qops._reserving_operations is None:  # outermost
+                reserving = (
+                    [_ReservingOperation(op_section, qubits)] if reserve_signals else []
+                )
+                self._run_outermost(reserving, args, kw)
+            else:  # nested
+                self._op(qops, *args, **kw)
+                if reserve_signals:
+                    qops._reserving_operations.append(
+                        _ReservingOperation(op_section, qubits)
+                    )
 
         return op_section
+
+    def _run_outermost(
+        self, reserving: list[_ReservingOperation], args: tuple, kw: dict
+    ) -> None:
+        """Run the outermost operation and reserve only the signal lines that it uses.
+
+        The operation adds the reserves of the operations in `reserving` and of
+        the operations that it calls, after all of them have run.
+        """
+        qops = self._quantum_ops
+        # The section of the operation, or the section that it adds to if it
+        # does not have one.
+        target = builtins.active_section()
+        start = len(target.children)
+        qops._reserving_operations = reserving
+        try:
+            self._op(qops, *args, **kw)
+        finally:
+            qops._reserving_operations = None
+        used = _used_lines(target.children[start:])
+        for op in reserving:
+            op.add_reserves(used)
 
     def _call(
         self,

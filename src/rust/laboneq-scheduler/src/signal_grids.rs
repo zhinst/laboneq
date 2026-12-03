@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use laboneq_dsl::types::SignalUid;
 use laboneq_units::tinysample::TinySamples;
+#[cfg(test)]
+use laboneq_units::tinysample::tiny_samples;
 
 use crate::error::Result;
 use crate::utils::{SignalGridInfo, compute_grid, compute_signal_grids, lcm};
@@ -26,6 +28,21 @@ impl SignalGrids {
             .map(|s| Ok((s.uid(), compute_signal_grids(s)?)))
             .collect::<Result<HashMap<_, _>>>()?;
         Ok(Self { grids, system_grid })
+    }
+
+    /// Creates grids in which each signal's sequencer grid equals its sample grid, with a
+    /// system grid of 1.
+    #[cfg(test)]
+    pub(crate) fn from_sample_grids(
+        grids: impl IntoIterator<Item = (SignalUid, TinySamples)>,
+    ) -> Self {
+        Self {
+            grids: grids
+                .into_iter()
+                .map(|(signal, grid)| (signal, (grid, grid)))
+                .collect(),
+            system_grid: tiny_samples(1),
+        }
     }
 
     /// The grid commensurate with the sequencers of all signals.

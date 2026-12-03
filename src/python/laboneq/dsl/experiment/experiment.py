@@ -8,10 +8,12 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, NoReturn, final
 
 import attrs
+from typing_extensions import deprecated
 
 from laboneq.core.exceptions import LabOneQException
 from laboneq.core.types.enums import DSLVersion
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
+from laboneq.dsl.calibration._calibration_info import calibration_info
 from laboneq.dsl.enums import (
     AcquisitionType,
     AveragingMode,
@@ -425,32 +427,28 @@ class Experiment:
         if calibration:
             self.set_calibration(calibration)
 
+    @deprecated(
+        "`Experiment.list_calibratables()` is deprecated."
+        " Use `Experiment.get_calibration()` instead.",
+        category=FutureWarning,
+    )
     def list_calibratables(self) -> dict[str, dict]:
-        """Return a dictionary of calibration creation information
-        for the device setup signals mapped to this experiment.
-
-        This may be used to introspect an experiment to see the
-        full list of items that may be calibrated.
+        """Return the calibration status of the experiment signals.
 
         Returns:
-            calibratables:
-                Return a dictionary of calibratable signal UIDs
-                and their corresponding creation information.
-                Each value is itself a dictionary with the keys:
+            calibration_status:
+                Dictionary keyed by the UID of each experiment signal. Each
+                value is a dictionary with the keys:
 
                 - type ([str][]):
-                    which specifies the type of signal.
+                    the class path of `SignalCalibration`.
                 - is_calibrated ([bool][]):
-                    which specified whether the signal is currently
-                    calibrated.
+                    whether the signal is calibrated.
         """
-        from ..calibration import Calibratable
-
-        calibratables = dict()
-        for signal in self.signals.values():
-            if isinstance(signal, Calibratable):
-                calibratables[signal.uid] = signal.create_info()
-        return calibratables
+        return {
+            signal.uid: calibration_info(signal.is_calibrated())
+            for signal in self.signals.values()
+        }
 
     # Operations .....................................
 
@@ -606,7 +604,7 @@ class Experiment:
                 Defaults to the type set in the enclosing real-time loop.
                 Supported only on ZQCS.
 
-        !!! version-changed "Changed in version 27.1.0"
+        !!! version-added "Added in version 27.1.0"
             Added `acquisition_type` parameter that overrides the acquisition type
             set in the real-time loop.
         """
@@ -636,6 +634,7 @@ class Experiment:
         measure_pulse_amplitude: float | None = None,
         acquire_delay: float | None = None,
         reset_delay: float | None = None,
+        acquisition_type: AcquisitionType | None = None,
     ):
         """
         Execute a measurement.
@@ -679,6 +678,14 @@ class Experiment:
                 An optional float that specifies the delay between the acquisition and the measurement.
             reset_delay:
                 An optional float that specifies the delay after the acquisition to allow for state relaxation or signal processing.
+            acquisition_type:
+                Acquisition type for this measurement.
+                Defaults to the type set in the enclosing real-time loop.
+                Supported only on ZQCS.
+
+        !!! version-added "Added in version 27.1.0"
+            Added `acquisition_type` parameter that overrides the acquisition type
+            set in the real-time loop.
         """
         current_section = self._peek_section()
         current_section.measure(
@@ -694,6 +701,7 @@ class Experiment:
             measure_pulse_amplitude=measure_pulse_amplitude,
             acquire_delay=acquire_delay,
             reset_delay=reset_delay,
+            acquisition_type=acquisition_type,
         )
 
     def reset_oscillator_phase(self, signal: str | None = None):

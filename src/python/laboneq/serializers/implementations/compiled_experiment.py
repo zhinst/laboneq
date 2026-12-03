@@ -13,13 +13,8 @@ from laboneq.core.types.compiled_experiment import (
     CompiledExperiment,
     compiler_output_bytes,
 )
-from laboneq.data.scheduled_experiment import ScheduledExperiment
 from laboneq.serializers.base import VersionedClassSerializer
 from laboneq.serializers.core import from_dict, to_dict
-from laboneq.serializers.implementations._models._compiled_experiment import (
-    ScheduledExperimentModel,
-    make_converter,
-)
 from laboneq.serializers.serializer_registry import serializer
 
 if TYPE_CHECKING:
@@ -28,8 +23,6 @@ if TYPE_CHECKING:
         JsonSerializableType,
         SerializationOptions,
     )
-
-_converter = make_converter()
 
 
 def _check_laboneq_version(
@@ -115,44 +108,3 @@ class CompiledExperimentSerializer(VersionedClassSerializer[CompiledExperiment])
             ),
         )
         return compiled
-
-
-@serializer(types=ScheduledExperiment, public=True)
-class ScheduledExperimentSerializer(VersionedClassSerializer[ScheduledExperiment]):
-    """Serializer for a bare `ScheduledExperiment`.
-
-    Used for a `ScheduledExperiment` held independently of a `CompiledExperiment`.
-    """
-
-    SERIALIZER_ID = "laboneq.serializers.implementations.ScheduledExperimentSerializer"
-    VERSION = 2
-
-    @classmethod
-    def to_dict(
-        cls, obj: ScheduledExperiment, options: SerializationOptions | None = None
-    ) -> JsonSerializableType:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            scheduled_experiment = _converter.unstructure(obj, ScheduledExperimentModel)
-        return {
-            "__serializer__": cls.serializer_id(),
-            "__version__": cls.version(),
-            "__laboneq_version__": __version__,
-            "__data__": scheduled_experiment,
-        }
-
-    @classmethod
-    def from_dict_v2(
-        cls,
-        serialized_data: JsonSerializableType,
-        options: DeserializationOptions | None = None,
-    ) -> ScheduledExperiment:
-        assert isinstance(serialized_data, dict)
-        _check_laboneq_version(serialized_data.get("__laboneq_version__"), options)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            return _converter.structure(
-                serialized_data["__data__"],
-                ScheduledExperimentModel,
-            )

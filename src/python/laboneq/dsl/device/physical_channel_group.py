@@ -6,10 +6,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import attrs
+from typing_extensions import deprecated
 
 import laboneq.core.path as qct_path
 from laboneq.core.utilities.dsl_dataclass_decorator import classformatter
-from laboneq.dsl.calibration import Calibratable
+from laboneq.dsl.calibration._calibration_info import calibration_info
 
 if TYPE_CHECKING:
     from laboneq.dsl.device.io_units.physical_channel import PhysicalChannel
@@ -35,14 +36,17 @@ class PhysicalChannelGroup:
     def reset_calibration(self):
         """Reset the calibration on all the logical signals of the group."""
         for channel in self.channels.values():
-            assert isinstance(channel, Calibratable)
             channel.reset_calibration()
 
+    @deprecated(
+        "`PhysicalChannelGroup.list_calibratables()` is deprecated."
+        " Use `PhysicalChannelGroup.get_calibration()` instead.",
+        category=FutureWarning,
+    )
     def list_calibratables(self):
         return {
-            signal.path: signal.create_info()
-            for signal in self.channels.values()
-            if isinstance(signal, Calibratable)
+            channel.path: calibration_info(channel.is_calibrated())
+            for channel in self.channels.values()
         }
 
     @property

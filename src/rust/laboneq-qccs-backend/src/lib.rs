@@ -25,6 +25,8 @@ pub mod setup_description_py;
 pub mod ports;
 pub use backend::QccsBackend;
 pub use preprocessor::QccsBackendPreprocessedData;
+pub use prng::PrngError;
+pub use prng::PrngGeneratorQccs;
 
 pub type Result<T, E = laboneq_error::LabOneQError> = std::result::Result<T, E>;
 

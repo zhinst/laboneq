@@ -115,6 +115,7 @@ def create_app(
     public_url: str | None = None,
     auth_token: str | None = None,
     channel_absence_timeout_s: float = CALLBACK_CHANNEL_ABSENCE_TIMEOUT_S,
+    max_concurrent_experiments: int = 1,
 ) -> FastAPI:
     """Create the FastAPI application.
 
@@ -138,6 +139,11 @@ def create_app(
             can reach the port.
         channel_absence_timeout_s: Fail a run whose client callback channel
             stays detached longer than this many seconds.
+        max_concurrent_experiments: How many experiments of different clients
+            run at the same time, each over its own connection to the
+            instruments. Above 1, the callbacks in *neartime_callbacks* can
+            run for several experiments at once, as `laboneq.controller.service`
+            describes.
 
     Returns:
         Configured FastAPI application. If the application fails to start up,
@@ -168,9 +174,10 @@ def create_app(
         exits, so whoever started the server would not see it otherwise.
 
         On shutdown, drops the queued experiments, waits up to
-        `SERVICE_SHUTDOWN_TIMEOUT_S` for a running one to end and stops it if it
-        has not, and disconnects from the instruments. Logs a failure during
-        shutdown.
+        `SERVICE_SHUTDOWN_TIMEOUT_S` for the running ones to end and stops those
+        that have not, and disconnects from the instruments. Waits for each
+        running synchronous near-time callback to return, regardless of
+        `SERVICE_SHUTDOWN_TIMEOUT_S`. Logs a failure during shutdown.
         """
         logger.info("Starting LabOne Q Controller Service v%s", __version__)
         try:
@@ -182,6 +189,7 @@ def create_app(
                 reset_devices=reset_devices,
                 instrument_topology=instrument_topology,
                 channel_absence_timeout_s=channel_absence_timeout_s,
+                max_concurrent_experiments=max_concurrent_experiments,
             )
         except BaseException as exc:
             app.state.startup_error = exc

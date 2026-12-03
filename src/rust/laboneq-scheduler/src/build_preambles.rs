@@ -14,11 +14,12 @@ use laboneq_units::duration::seconds;
 use laboneq_units::tinysample::seconds_to_tinysamples;
 use laboneq_units::tinysample::tiny_samples;
 
+use crate::build_tree::handle_reset_oscillator_phase;
 use crate::error::{Error, Result};
 use crate::experiment_context::ExperimentContext;
-use crate::lower_experiment::handle_reset_oscillator_phase;
 use crate::schedule_info::ScheduleInfoBuilder;
-use crate::scheduled_node::NodeChild;
+use crate::scheduled_node::Kind;
+use crate::scheduled_node::{Length, NodeChild, Source};
 use crate::signal_grids::SignalGrids;
 use crate::utils::ceil_to_grid;
 use crate::{ScheduledNode, SignalInfo};
@@ -61,16 +62,24 @@ impl<T: SignalInfo> PreambleBuilder<'_, T> {
     ) -> Result<HashSet<SignalUid>> {
         let ScheduledNode {
             kind,
-            schedule,
+            schedule: Some(schedule),
             children,
             ..
-        } = node;
+        } = node
+        else {
+            panic!("Internal error: Node without a schedule");
+        };
         let mut added_signals = HashSet::new();
         let loop_ = match &*kind {
-            IrKind::Loop(obj) => Some(EnclosingLoop {
-                uid: obj.uid,
-                parameters: obj.parameters(),
-                reset_oscillator_phase: schedule.reset_oscillator_phase,
+            Kind::Loop {
+                uid,
+                parameters,
+                reset_oscillator_phase,
+                ..
+            } => Some(EnclosingLoop {
+                uid: *uid,
+                parameters,
+                reset_oscillator_phase: *reset_oscillator_phase,
             }),
             _ => None,
         };
@@ -81,16 +90,16 @@ impl<T: SignalInfo> PreambleBuilder<'_, T> {
         }
         schedule.signals.extend(&added_signals);
 
-        if let IrKind::LoopIteration = kind {
+        if let Kind::LoopIteration = kind {
             let loop_ = enclosing_loop.expect("Internal error: Loop iteration outside a loop");
             let mut preamble = self.build_preamble(&body_signals(children), loop_)?;
             for step in &preamble.children {
-                for &signal in step.node.kind.signals() {
+                for signal in step.node.signals() {
                     schedule.signals.insert(signal);
                     added_signals.insert(signal);
                 }
             }
-            preamble.schedule.signals = schedule.signals.clone();
+            preamble.schedule_mut().signals = schedule.signals.clone();
             children.insert(
                 0,
                 NodeChild {
@@ -106,11 +115,13 @@ impl<T: SignalInfo> PreambleBuilder<'_, T> {
     fn build_preamble(
         &self,
         body_signals: &HashSet<SignalUid>,
-        loop_: &EnclosingLoop,
-    ) -> Result<ScheduledNode> {
-        let mut preamble = ScheduledNode::new(
-            IrKind::LoopIterationPreamble,
+        loop_: &EnclosingLoop<'_>,
+    ) -> Result<ScheduledNode<'static>> {
+        let mut preamble = ScheduledNode::with_children(
+            Kind::Preamble,
+            Source::None,
             ScheduleInfoBuilder::new().build(),
+            0,
         );
 
         let signal_refs = body_signals
@@ -152,11 +163,7 @@ impl<T: SignalInfo> PreambleBuilder<'_, T> {
 fn body_signals(children: &[NodeChild]) -> HashSet<SignalUid> {
     let mut signals = HashSet::new();
     for child in children {
-        if child.node.holds_children() {
-            signals.extend(&child.node.schedule.signals);
-        } else {
-            signals.extend(child.node.kind.signals());
-        }
+        signals.extend(child.node.signals());
     }
     signals
 }
@@ -169,7 +176,7 @@ fn body_signals(children: &[NodeChild]) -> HashSet<SignalUid> {
 fn handle_ppc_sweep_steps(
     signals: &[&impl SignalInfo],
     parameters: &[ParameterUid],
-) -> Result<Vec<ScheduledNode>> {
+) -> Result<Vec<ScheduledNode<'static>>> {
     let ppc_steps = signals
         .iter()
         .filter_map(|signal| {
@@ -180,9 +187,12 @@ fn handle_ppc_sweep_steps(
         .flatten();
     let nodes = group_ppc_steps_by_awg(ppc_steps, signals)?
         .map(|ppc_step| {
-            ScheduledNode::new(
+            ScheduledNode::owned(
+                Kind::PpcStep {
+                    signal: ppc_step.signal,
+                },
                 IrKind::PpcStep(ppc_step),
-                ScheduleInfoBuilder::new().build(),
+                Length::Unknown,
             )
         })
         .collect();
@@ -306,13 +316,13 @@ fn merge_ppc_step(one: &mut PpcStep, other: PpcStep) -> Result<()> {
     Ok(())
 }
 
-/// Creates IR node to set oscillator frequencies for `signals` that have their oscillator frequency
-/// controlled by one of the given `parameters`.
-pub(crate) fn handle_set_oscillator_frequency<T: SignalInfo + Sized>(
+/// Creates a node that sets the oscillator frequencies of the `signals` whose oscillator
+/// frequency one of the given `parameters` controls.
+fn handle_set_oscillator_frequency<T: SignalInfo + Sized>(
     signals: &[&T],
     parameters: HashSet<&ParameterUid>,
     system_grid: TinySamples,
-) -> Result<Option<ScheduledNode>> {
+) -> Result<Option<ScheduledNode<'static>>> {
     if parameters.is_empty() {
         return Ok(None);
     }
@@ -350,17 +360,18 @@ pub(crate) fn handle_set_oscillator_frequency<T: SignalInfo + Sized>(
     } else {
         seconds(0.0)
     };
-    let node = ScheduledNode::new(
+    let kind = Kind::SetOscillatorFrequency {
+        signals: signal_osc_value.iter().map(|(signal, _)| *signal).collect(),
+    };
+    let node = ScheduledNode::owned(
+        kind,
         IrKind::SetOscillatorFrequency(SetOscillatorFrequency {
             values: signal_osc_value,
         }),
-        ScheduleInfoBuilder::new()
-            .grid(system_grid)
-            .length(tiny_samples(ceil_to_grid(
-                seconds_to_tinysamples(length).value(),
-                system_grid.value(),
-            )))
-            .build(),
+        Length::Known(tiny_samples(ceil_to_grid(
+            seconds_to_tinysamples(length).value(),
+            system_grid.value(),
+        ))),
     );
     Ok(Some(node))
 }

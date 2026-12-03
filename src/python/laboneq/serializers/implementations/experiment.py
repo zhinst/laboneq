@@ -41,7 +41,7 @@ _converter = make_converter()
 @serializer(types=Experiment, public=True)
 class ExperimentSerializer(VersionedClassSerializer[Experiment]):
     SERIALIZER_ID = "laboneq.serializers.implementations.ExperimentSerializer"
-    VERSION = 6
+    VERSION = 7
 
     @classmethod
     def to_dict(
@@ -91,7 +91,7 @@ class ExperimentSerializer(VersionedClassSerializer[Experiment]):
         }
 
     @classmethod
-    def from_dict_v6(
+    def from_dict_v7(
         cls,
         serialized_data: JsonSerializableType,
         options: DeserializationOptions | None = None,
@@ -127,6 +127,18 @@ class ExperimentSerializer(VersionedClassSerializer[Experiment]):
             coprocessor_mappings=dict(data.get("coprocessor_mappings", {})),
             streams=streams,
         )
+
+    @classmethod
+    def from_dict_v6(
+        cls,
+        serialized_data: JsonSerializableType,
+        options: DeserializationOptions | None = None,
+    ) -> Experiment:
+        # Version 7 adds the optional argument `acquisition_type` of `acquire`.
+        # Since the argument is optional, releases that read up to version 6
+        # would load version 7 data, but drop `acquisition_type` without a
+        # warning, resulting in a different experiment.
+        return cls.from_dict_v7(serialized_data, options)
 
     @classmethod
     def from_dict_v5(

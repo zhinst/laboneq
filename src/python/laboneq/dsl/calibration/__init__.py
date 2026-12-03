@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .amplifier_pump import AmplifierPump, CancellationSource
-from .calibratable import Calibratable
 from .calibration import Calibration
 from .mixer_calibration import MixerCalibration
 from .oscillator import Oscillator
@@ -19,7 +18,6 @@ from .signal_calibration import SignalCalibration
 __all__ = [
     "AmplifierPump",
     "BounceCompensation",
-    "Calibratable",
     "Calibration",
     "CancellationSource",
     "ExponentialCompensation",

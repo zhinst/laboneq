@@ -9,7 +9,7 @@ use laboneq_common::device_traits::DeviceTraits;
 use laboneq_common::types::{AwgKey, SignalKind};
 
 use crate::device_kind::DeviceKind;
-use laboneq_compiler_py::compiler_backend::{Error, FeedbackCalculator};
+use laboneq_compiler::compiler_backend::{Error, FeedbackCalculator};
 use laboneq_units::duration::{Duration, Second, seconds};
 
 use crate::qccs_feedback_calculator::feedback_model::QCCSFeedbackModel;

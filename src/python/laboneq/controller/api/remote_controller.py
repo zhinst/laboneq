@@ -16,11 +16,11 @@ from laboneq import __version__
 from laboneq.controller.api.commons import (
     AUTH_HEADER,
     AUTH_SCHEME,
+    SUBMISSION_CONTENT_TYPE,
     APIError,
     ClientCallbackServer,
     SubmissionHandle,
     encode_submission,
-    needs_callback_channel,
     readyz_not_ready_reason,
     reraise_controller_exception,
 )
@@ -40,14 +40,15 @@ from laboneq.controller.constants import (
 from laboneq.controller.controller_core import SubmissionStatus
 from laboneq.controller.utilities.exception import HardwareNotReadyError
 from laboneq.core.exceptions import LabOneQException
+from laboneq.core.types.compiled_experiment import compiler_output_bytes
 from laboneq.core.utilities.async_helpers import EventLoopHolder
 from laboneq.serializers import from_dict
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from laboneq.core.types.compiled_experiment import CompiledExperiment
     from laboneq.data.instrument_topology import InstrumentTopology
-    from laboneq.data.scheduled_experiment import ScheduledExperiment
     from laboneq.dsl.device.device_setup import DeviceSetup
     from laboneq.dsl.result.results import Results
 
@@ -81,6 +82,9 @@ class RemoteController(ControllerAPI):
         until the submission or the controller is closed. It looks a callback up
         when the service calls it, so that callbacks added to the mapping later
         are served as well. The callbacks run on a thread of the controller.
+
+        `remote_url` may redirect to the service, as
+        `http://<host>/<system>` of a ZQCS system does.
         """
         remote_controller = RemoteController(
             remote_url=remote_url,
@@ -118,18 +122,19 @@ class RemoteController(ControllerAPI):
         # the token needs no handling at the individual call sites.
         if auth_token is not None:
             self._headers[AUTH_HEADER] = f"{AUTH_SCHEME} {auth_token}"
-        self._callback_server = ClientCallbackServer(
-            remote_url,
-            self._headers,
-            self._neartime_callbacks,
-            partial(asyncio.to_thread, self._has_ended),
-        )
         # Runs `_callback_server`. Started by the first submission that has
         # client callbacks to serve.
         self._callback_loop: EventLoopHolder | None = None
 
     def _connect(self):
         self._wait_until_live()
+        # Created here, as `_wait_until_live` may change `_remote_url`.
+        self._callback_server = ClientCallbackServer(
+            self._remote_url,
+            self._headers,
+            self._neartime_callbacks,
+            partial(asyncio.to_thread, self._has_ended),
+        )
 
     def _wait_until_live(self) -> None:
         """Poll the controller service's `/livez` endpoint until the service is up.
@@ -139,13 +144,19 @@ class RemoteController(ControllerAPI):
         retry until `/livez` answers or `_LIVEZ_TIMEOUT_S` elapses.
         `get_not_ready_reason` reports whether the service can run experiments.
         """
-        url = f"{self._remote_url}/livez"
         deadline = time.monotonic() + self._LIVEZ_TIMEOUT_S
         last_error = "no response received"
         while True:
             try:
                 with httpx.Client() as client:
-                    resp = client.get(url, headers=self._headers)
+                    resp = client.get(
+                        f"{self._remote_url}/livez", headers=self._headers
+                    )
+                if resp.next_request is not None:
+                    # The redirect of a ZQCS system drops the path, so the target
+                    # may be the service itself.
+                    target = str(resp.next_request.url)
+                    self._remote_url = target.removesuffix("/livez").rstrip("/")
                 if resp.status_code == 200:
                     return
                 if resp.status_code == httpx.codes.UNAUTHORIZED:
@@ -222,15 +233,22 @@ class RemoteController(ControllerAPI):
 
     def submit_experiment(
         self,
-        scheduled_experiment: ScheduledExperiment,
+        compiled_experiment: CompiledExperiment,
         handle: SubmissionHandle | None = None,
-        coprocessor_payload_overrides: dict[str, bytes] | None = None,
     ) -> SubmissionHandle:
-        body = encode_submission(scheduled_experiment, coprocessor_payload_overrides)
+        body = encode_submission(
+            compiler_output_bytes(compiled_experiment),
+            compiled_experiment.coprocessor_payload_overrides,
+        )
         if handle is None:
             handle = SubmissionHandle()
-        reply = self._request("PUT", f"v1/experiments/{handle.hex}", json=body)
-        if needs_callback_channel(reply, self._neartime_callbacks):
+        data = self._request_json(
+            "PUT",
+            f"v1/experiments/{handle.hex}",
+            content=body,
+            content_type=SUBMISSION_CONTENT_TYPE,
+        )
+        if data["client_callbacks"]:
             if self._callback_loop is None:
                 self._callback_loop = EventLoopHolder()
                 self._callback_loop.start()
@@ -262,29 +280,47 @@ class RemoteController(ControllerAPI):
         return cast("Results", from_dict(data["results"]))
 
     def cancel_experiment(self, handle: SubmissionHandle) -> None:
-        self._request("DELETE", f"v1/experiments/{handle.hex}")
+        self._request("POST", f"v1/experiments/{handle.hex}/cancel")
 
     def close_submission(self, handle: SubmissionHandle) -> None:
         if self._callback_loop is not None:
             self._callback_loop.run(self._callback_server.stop, handle)
-        self.cancel_experiment(handle)
+        self._request("DELETE", f"v1/experiments/{handle.hex}")
 
     def _request_json(
-        self, method: str, path: str, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        content: bytes | None = None,
+        content_type: str | None = None,
     ) -> dict[str, Any]:
         """Like _request, but raises APIError if the response is not a JSON object."""
-        data = self._request(method, path, json=json)
+        data = self._request(method, path, content=content, content_type=content_type)
         if not isinstance(data, dict):
             raise APIError("Unexpected response from server")
         return data
 
-    def _request(self, method: str, path: str, json: dict[str, Any] | None = None):
+    def _request(
+        self,
+        method: str,
+        path: str,
+        content: bytes | None = None,
+        content_type: str | None = None,
+    ):
         url = f"{self._remote_url}/{path.lstrip('/')}"
+        headers = self._headers
+        if content_type is not None:
+            headers = {**headers, "Content-Type": content_type}
         # TODO(2K): Consider reusing the client, which however will create a problem
         # of the client lifecycle management and a proper cleanup. For now, we create
         # a new client for each request, which is simpler to manage.
         with httpx.Client() as client:
-            resp = client.request(method, url, json=json, headers=self._headers)
+            resp = client.request(
+                method,
+                url,
+                content=content,
+                headers=headers,
+            )
 
             if 400 <= resp.status_code < 600:
                 reraise_controller_exception(resp)

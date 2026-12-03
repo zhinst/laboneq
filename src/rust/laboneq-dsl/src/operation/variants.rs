@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 
 use crate::hqcs::{Predicate, VariableValue};
 use crate::types::{
-    AcquisitionType, AveragingMode, ComplexOrFloat, ExternalParameterUid, HandleUid, Marker,
-    MatchTarget, NumericLiteral, ParameterUid, PrngSampleUid, PulseParameterUid, PulseUid,
-    RepetitionMode, SectionAlignment, SectionTimingMode, SectionUid, SignalUid, StreamUid, Trigger,
+    AcquisitionType, AveragingMode, ComplexOrFloat, HandleUid, Marker, MatchTarget, NumericLiteral,
+    OpaqueValue, ParameterUid, PrngSampleUid, PulseParameterUid, PulseUid, RepetitionMode,
+    SectionAlignment, SectionTimingMode, SectionUid, SignalUid, StreamUid, Trigger,
     ValueOrParameter, VariableUid,
 };
 use laboneq_common::named_id::NamedId;
@@ -28,14 +28,14 @@ pub struct Delay {
     pub precompensation_clear: bool,
 }
 
-/// Either a constant/parametric value of type [`NumericLiteral`], a boolean, or an external
-/// parameter.
+/// A constant or parametric value of type [`NumericLiteral`], a boolean, a value the Compiler
+/// does not interpret, or no value.
 ///
 /// The values can be parametrized, therefore the minimum requirement for the value type is [`NumericLiteral`], which represents
 /// all the possible parametrized types (those of sweep parameters).
 #[derive(Debug, Clone, PartialEq)]
-pub enum ExternalOrValue {
-    ExternalParameter(ExternalParameterUid),
+pub enum OpaqueOrValue {
+    Opaque(OpaqueValue),
     ValueOrParameter(ValueOrParameter<NumericLiteral>),
     Bool(bool),
     None,
@@ -50,8 +50,8 @@ pub struct PlayPulse {
     pub increment_oscillator_phase: Option<ValueOrParameter<f64>>,
     pub set_oscillator_phase: Option<ValueOrParameter<f64>>,
     pub length: Option<ValueOrParameter<Duration<Second>>>,
-    pub parameters: HashMap<PulseParameterUid, ExternalOrValue>,
-    pub pulse_parameters: HashMap<PulseParameterUid, ExternalOrValue>,
+    pub parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
+    pub pulse_parameters: HashMap<PulseParameterUid, OpaqueOrValue>,
     pub markers: Vec<Marker>,
 }
 
@@ -61,8 +61,8 @@ pub struct Acquire {
     pub handle: HandleUid,
     pub length: Option<Duration<Second, f64>>,
     pub kernel: Vec<PulseUid>,
-    pub parameters: Vec<HashMap<PulseParameterUid, ExternalOrValue>>,
-    pub pulse_parameters: Vec<HashMap<PulseParameterUid, ExternalOrValue>>,
+    pub parameters: Vec<HashMap<PulseParameterUid, OpaqueOrValue>>,
+    pub pulse_parameters: Vec<HashMap<PulseParameterUid, OpaqueOrValue>>,
     pub acquisition_type: Option<AcquisitionType>,
 }
 
@@ -226,7 +226,7 @@ pub struct NearTimeCallback {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueEntry {
     pub key: NamedId,
-    pub value: ExternalOrValue,
+    pub value: OpaqueOrValue,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -428,5 +428,18 @@ impl Operation {
             | Operation::Expect(_)
             | Operation::DoUntil(_) => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opaque_variant_adds_no_size() {
+        assert_eq!(
+            size_of::<OpaqueOrValue>(),
+            size_of::<ValueOrParameter<NumericLiteral>>()
+        );
     }
 }
